@@ -8,16 +8,45 @@ const SESSION_DURATION_MS = 15 * 60 * 1000;
 const CUT_TTL_MS = 24 * 60 * 60 * 1000;
 const TARGET_RIGHT_TURNS_DEG = 3 * 360;
 
-const SUPABASE_URL =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPABASE_URL) ||
-  "";
-const SUPABASE_ANON_KEY =
-  (typeof import.meta !== "undefined" &&
-    (import.meta.env?.VITE_SUPABASE_ANON_KEY ||
-      import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
-  "";
+const cloudEnabled = Boolean(supabase && typeof supabase.from === "function");
 
-const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  componentDidCatch() {}
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen bg-[#070D0A] text-zinc-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-3xl border border-rose-400/40 bg-zinc-900/90 p-6 space-y-4 text-center">
+            <h2 className="text-xl font-serif text-rose-300">
+              No se pudo mostrar la vista en este momento
+            </h2>
+            <p className="text-xs text-zinc-300 break-words">
+              {String(this.state.error?.message || this.state.error)}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                this.setState({ error: null });
+                window.location.reload();
+              }}
+              className="w-full py-3 rounded-full font-extrabold text-xs bg-gradient-to-r from-rose-500 via-amber-300 to-emerald-400 text-zinc-950"
+            >
+              Recargar aplicación
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const normalizeCedula = (val = "") =>
   String(val || "")
@@ -599,7 +628,7 @@ function SantaModal({ onClose }) {
   );
 }
 
-export default function App() {
+function TeriflorMain() {
   const [state, setState] = useState(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -686,60 +715,6 @@ export default function App() {
       setCloudStatus(`Local (${err?.code || err?.message || "pedidos"})`);
     }
   }, []);
-
-  const pullCloudData = useCallback(async () => {
-    if (!cloudEnabled) return;
-    try {
-      const [tasaRes, clientesRes, pedidosRes] = await Promise.all([
-        supabase
-          .from("tasa_bcv")
-          .select("*")
-          .order("actualizada_en", { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-        supabase.from("clientes").select("*"),
-        supabase.from("pedidos").select("*"),
-      ]);
-
-      const firstError =
-        tasaRes.error || clientesRes.error || pedidosRes.error || null;
-      if (firstError) {
-        setCloudStatus(
-          `Local (${firstError.code || firstError.message || "Supabase"})`
-        );
-        return;
-      }
-
-      const latestRate = Number(
-        tasaRes.data?.tasa ?? tasaRes.data?.valor ?? tasaRes.data?.rate ?? 0
-      );
-
-      setState((prev) => ({
-        ...prev,
-        bcvRate: latestRate > 0 ? latestRate : prev.bcvRate,
-        bcvLastSync:
-          latestRate > 0
-            ? tasaRes.data?.actualizada_en || new Date().toLocaleString("es-VE")
-            : prev.bcvLastSync,
-        clients: Array.isArray(clientesRes.data)
-          ? clientesRes.data.map(mapClientFromDb)
-          : prev.clients,
-        appointments: Array.isArray(pedidosRes.data)
-          ? pedidosRes.data.map(mapPedidoFromDb)
-          : prev.appointments,
-      }));
-      if (latestRate > 0) {
-        setBcvInput(String(latestRate));
-      }
-      setCloudStatus("Supabase conectado");
-    } catch (err) {
-      setCloudStatus(`Local (${err?.code || err?.message || "sin conexión"})`);
-    }
-  }, []);
-
-  useEffect(() => {
-    pullCloudData();
-  }, [pullCloudData]);
 
   const [now, setNow] = useState(Date.now());
   const [mode, setMode] = useState("cliente");
@@ -869,6 +844,60 @@ export default function App() {
   const [configMsg, setConfigMsg] = useState("");
   const [importStatus, setImportStatus] = useState("");
   const [historyFilter, setHistoryFilter] = useState("");
+
+  const pullCloudData = useCallback(async () => {
+    if (!cloudEnabled) return;
+    try {
+      const [tasaRes, clientesRes, pedidosRes] = await Promise.all([
+        supabase
+          .from("tasa_bcv")
+          .select("*")
+          .order("actualizada_en", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase.from("clientes").select("*"),
+        supabase.from("pedidos").select("*"),
+      ]);
+
+      const firstError =
+        tasaRes.error || clientesRes.error || pedidosRes.error || null;
+      if (firstError) {
+        setCloudStatus(
+          `Local (${firstError.code || firstError.message || "Supabase"})`
+        );
+        return;
+      }
+
+      const latestRate = Number(
+        tasaRes.data?.tasa ?? tasaRes.data?.valor ?? tasaRes.data?.rate ?? 0
+      );
+
+      setState((prev) => ({
+        ...prev,
+        bcvRate: latestRate > 0 ? latestRate : prev.bcvRate,
+        bcvLastSync:
+          latestRate > 0
+            ? tasaRes.data?.actualizada_en || new Date().toLocaleString("es-VE")
+            : prev.bcvLastSync,
+        clients: Array.isArray(clientesRes.data)
+          ? clientesRes.data.map(mapClientFromDb)
+          : prev.clients,
+        appointments: Array.isArray(pedidosRes.data)
+          ? pedidosRes.data.map(mapPedidoFromDb)
+          : prev.appointments,
+      }));
+      if (latestRate > 0) {
+        setBcvInput(String(latestRate));
+      }
+      setCloudStatus("Supabase conectado");
+    } catch (err) {
+      setCloudStatus(`Local (${err?.code || err?.message || "sin conexión"})`);
+    }
+  }, []);
+
+  useEffect(() => {
+    pullCloudData();
+  }, [pullCloudData]);
 
   useEffect(() => {
     try {
@@ -2012,7 +2041,6 @@ export default function App() {
     });
     let updatedFiados = [...state.fiados];
     let touchedClient = null;
-    let createdFiado = null;
 
     const ensureClient = (cedula, name, phone, email) => {
       const cleanCed = normalizeCedula(cedula || "");
@@ -2066,7 +2094,7 @@ export default function App() {
     if (nextStatus === "fiado" && target.status !== "fiado") {
       ensureClient(target.cedula, target.clientName, target.phone, target.email);
       const amt = Number(target.priceUSD || 0);
-      createdFiado = {
+      const createdFiado = {
         id: "tf_" + Date.now(),
         clientName: target.clientName,
         cedula: normalizeCedula(target.cedula || ""),
@@ -2102,9 +2130,6 @@ export default function App() {
 
     syncPedidoToCloud(updatedAppt);
     if (touchedClient) syncClientToCloud(touchedClient);
-    if (createdFiado) {
-      // Se mantiene guardado localmente en fiados sin requerir tabla extra
-    }
   };
 
   const fiadoClientsSummary = useMemo(() => {
@@ -6104,5 +6129,13 @@ export default function App() {
         </span>
       </footer>
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <TeriflorMain />
+    </ErrorBoundary>
   );
 }
