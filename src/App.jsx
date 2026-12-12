@@ -10,6 +10,11 @@ const TARGET_RIGHT_TURNS_DEG = 3 * 360;
 
 const cloudEnabled = Boolean(supabase && typeof supabase.from === "function");
 
+const isUuid = (val = "") =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    String(val || "").trim()
+  );
+
 class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -108,52 +113,57 @@ function writeAdminFaceId(record) {
 const mapClientToDb = (c) => {
   const cleanCedula = normalizeCedula(c.cedula || "");
   const cleanName = String(c.name || "").trim();
-  const slugSource =
-    cleanCedula || cleanName || String(c.phone || "").trim() || "anon";
-  const id =
-    c.id ||
-    `tcli_${slugSource.toLowerCase().replace(/[^a-z0-9]+/g, "_") || "anon"}`;
-  return {
-    id,
+  const payload = {
     cedula: cleanCedula,
-    name: cleanName,
-    phone: String(c.phone || "").trim(),
+    nombre: cleanName,
+    telefono: String(c.phone || "").trim(),
     email: String(c.email || "").trim(),
     total_spent_usd: Number(c.totalSpentUSD || 0),
     visits: Array.isArray(c.visits) ? c.visits : [],
     updated_at: new Date().toISOString(),
   };
+  if (isUuid(c.id)) payload.id = c.id;
+  return payload;
 };
 
 const mapClientFromDb = (row) => ({
   id: row.id,
   cedula: normalizeCedula(row.cedula || ""),
-  name: row.name || row.nombre || "",
-  phone: row.phone || row.telefono || "",
-  email: row.email || row.correo || "",
+  name: row.nombre || row.name || "",
+  phone: row.telefono || row.phone || "",
+  email: row.email || "",
   totalSpentUSD: Number(row.total_spent_usd ?? row.totalSpentUSD ?? 0),
   visits: Array.isArray(row.visits) ? row.visits : [],
 });
 
-const mapPedidoToDb = (a) => ({
-  id: a.id,
-  client_name: a.clientName || "",
-  phone: a.phone || "",
-  email: a.email || "",
-  service_id: a.serviceId || "",
-  service_name: a.serviceName || "",
-  model_style: a.modelStyle || "",
-  price_usd: Number(a.priceUSD || 0),
-  date: a.date || "",
-  time: a.time || "",
-  note: a.note || "",
-  payment_channel: a.paymentChannel || "",
-  reference: a.reference || "",
-  cedula: normalizeCedula(a.cedula || ""),
-  has_receipt: Boolean(a.hasReceipt),
-  status: a.status || "por_confirmar",
-  created_at: a.createdAt || new Date().toISOString(),
-});
+const mapPedidoToDb = (a, currentRate = 1) => {
+  const price = Number(a.priceUSD || 0);
+  const payload = {
+    cedula: normalizeCedula(a.cedula || ""),
+    detalle: `${a.serviceName || "Pedido"}${
+      a.modelStyle ? ` (${a.modelStyle})` : ""
+    }`,
+    monto_usd: price,
+    monto_bs: Number((price * Number(currentRate || 1)).toFixed(2)),
+    estado: a.status || "por_confirmar",
+    client_name: a.clientName || "",
+    phone: a.phone || "",
+    email: a.email || "",
+    service_id: a.serviceId || "",
+    service_name: a.serviceName || "",
+    model_style: a.modelStyle || "",
+    price_usd: price,
+    date: a.date || "",
+    time: a.time || "",
+    note: a.note || "",
+    payment_channel: a.paymentChannel || "",
+    reference: a.reference || "",
+    has_receipt: Boolean(a.hasReceipt),
+    status: a.status || "por_confirmar",
+  };
+  if (isUuid(a.id)) payload.id = a.id;
+  return payload;
+};
 
 const mapPedidoFromDb = (row) => ({
   id: row.id,
@@ -161,18 +171,17 @@ const mapPedidoFromDb = (row) => ({
   phone: row.phone || "",
   email: row.email || "",
   serviceId: row.service_id || row.serviceId || "",
-  serviceName: row.service_name || row.serviceName || "",
+  serviceName: row.service_name || row.serviceName || row.detalle || "",
   modelStyle: row.model_style || row.modelStyle || "",
-  priceUSD: Number(row.price_usd ?? row.priceUSD ?? 0),
+  priceUSD: Number(row.price_usd ?? row.monto_usd ?? row.priceUSD ?? 0),
   date: row.date || "",
   time: row.time || "",
   note: row.note || "",
-  payment_channel: row.payment_channel || row.paymentChannel || "",
   paymentChannel: row.payment_channel || row.paymentChannel || "",
   reference: row.reference || "",
   cedula: normalizeCedula(row.cedula || ""),
   hasReceipt: Boolean(row.has_receipt ?? row.hasReceipt),
-  status: row.status || "por_confirmar",
+  status: row.status || row.estado || "por_confirmar",
   createdAt: row.created_at || row.createdAt || "",
 });
 
@@ -692,29 +701,78 @@ function TeriflorMain() {
     if (!cloudEnabled || (!clientObj?.name && !clientObj?.cedula)) return;
     try {
       const payload = mapClientToDb(clientObj);
-      const { error } = await supabase
-        .from("clientes")
-        .upsert([payload], { onConflict: "id" });
-      if (error) throw error;
+      if (isUuid(clientObj.id)) {
+        const { error } = await supabase
+          .from("clientes")
+          .update(payload)
+          .eq("id", clientObj.id);
+        if (error) throw error;
+      } else {
+        const { data, error } = await supabase
+          .from("clientes")
+          .insert([payload])
+          .select("id")
+          .maybeSingle();
+        if (error) throw error;
+        if (data?.id) {
+          setState((prev) => ({
+            ...prev,
+            clients: (prev.clients || []).map((c) =>
+              c === clientObj ||
+              (clientObj.cedula &&
+                normalizeCedula(c.cedula || "") ===
+                  normalizeCedula(clientObj.cedula))
+                ? { ...c, id: data.id }
+                : c
+            ),
+          }));
+        }
+      }
       setCloudStatus("Supabase conectado");
     } catch (err) {
       setCloudStatus(`Local (${err?.code || err?.message || "clientes"})`);
     }
   }, []);
 
-  const syncPedidoToCloud = useCallback(async (apptObj) => {
-    if (!cloudEnabled || !apptObj?.id) return;
-    try {
-      const payload = mapPedidoToDb(apptObj);
-      const { error } = await supabase
-        .from("pedidos")
-        .upsert([payload], { onConflict: "id" });
-      if (error) throw error;
-      setCloudStatus("Supabase conectado");
-    } catch (err) {
-      setCloudStatus(`Local (${err?.code || err?.message || "pedidos"})`);
-    }
-  }, []);
+  const syncPedidoToCloud = useCallback(
+    async (apptObj) => {
+      if (!cloudEnabled || !apptObj) return;
+      try {
+        const payload = mapPedidoToDb(apptObj, state.bcvRate);
+        if (isUuid(apptObj.id)) {
+          const { error } = await supabase
+            .from("pedidos")
+            .update(payload)
+            .eq("id", apptObj.id);
+          if (error) throw error;
+        } else {
+          const { data, error } = await supabase
+            .from("pedidos")
+            .insert([payload])
+            .select("id")
+            .maybeSingle();
+          if (error) throw error;
+          if (data?.id) {
+            setState((prev) => ({
+              ...prev,
+              appointments: (prev.appointments || []).map((a) =>
+                a === apptObj ||
+                (apptObj.reference &&
+                  a.reference === apptObj.reference &&
+                  a.date === apptObj.date)
+                  ? { ...a, id: data.id }
+                  : a
+              ),
+            }));
+          }
+        }
+        setCloudStatus("Supabase conectado");
+      } catch (err) {
+        setCloudStatus(`Local (${err?.code || err?.message || "pedidos"})`);
+      }
+    },
+    [state.bcvRate]
+  );
 
   const [now, setNow] = useState(Date.now());
   const [mode, setMode] = useState("cliente");
@@ -6135,6 +6193,10 @@ function TeriflorMain() {
 export default function App() {
   return (
     <ErrorBoundary>
+      <TeriflorMain />
+    </ErrorBoundary>
+  );
+}
       <TeriflorMain />
     </ErrorBoundary>
   );
