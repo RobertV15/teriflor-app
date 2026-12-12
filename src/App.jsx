@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
-
+import { supabase } from "./lib/supabase
 const STORAGE_KEY = "teriflor_studio_v1";
 const ADMIN_FACEID_KEY = "teriflor_admin_faceid_v1";
 const DEFAULT_PIN = "1234";
