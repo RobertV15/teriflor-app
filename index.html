@@ -1,1 +1,662 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Teriflor — Floristería & Detalles</title>
+  <style>
+    :root {
+      --bg: #faf8f6;
+      --surface: #ffffff;
+      --text: #1c1917;
+      --muted: #6b6560;
+      --accent: #2f5d46;
+      --accent-dark: #214433;
+      --accent-soft: #eaf2ed;
+      --border: #e7e2dc;
+      --danger: #b42318;
+      --warning-bg: #fef3c7;
+      --warning-text: #92400e;
+      --ok-bg: #dcfce7;
+      --ok-text: #166534;
+      --radius: 14px;
+    }
 
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+      padding-bottom: 48px;
+    }
+
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .nav-wrap {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.25rem;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-badge {
+      background: var(--accent-soft);
+      color: var(--accent);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid transparent;
+      border-radius: 10px;
+      padding: 9px 14px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      transition: 0.15s ease;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #fff;
+    }
+    .btn-primary:hover { background: var(--accent-dark); }
+
+    .btn-outline {
+      background: var(--surface);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .btn-outline:hover { background: #f3f0ec; }
+
+    .btn-danger {
+      background: #fee2e2;
+      color: var(--danger);
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 24px auto;
+      padding: 0 20px;
+    }
+
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px;
+      margin-bottom: 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+
+    .hero h1 { font-size: 1.65rem; margin-bottom: 6px; letter-spacing: -0.02em; }
+    .hero p { color: var(--muted); max-width: 600px; }
+
+    .rate-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      padding: 12px 16px;
+      border-radius: 12px;
+      font-size: 0.88rem;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 20px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn.active {
+      background: var(--accent);
+      color: #fff;
+    }
+
+    .grid-catalog {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+      gap: 18px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+
+    .tag {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 3px 9px;
+      border-radius: 999px;
+      margin-bottom: 8px;
+    }
+
+    .price-usd { font-size: 1.25rem; font-weight: 700; }
+    .price-bs { font-size: 0.85rem; color: var(--muted); }
+
+    .layout-2col {
+      display: grid;
+      grid-template-columns: 1.3fr 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+
+    @media (max-width: 860px) {
+      .layout-2col { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+
+    .panel h2 { font-size: 1.15rem; margin-bottom: 14px; }
+
+    .field { margin-bottom: 12px; }
+    .field label {
+      display: block;
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 5px;
+    }
+
+    input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 0.92rem;
+      background: #fff;
+      color: var(--text);
+      font-family: inherit;
+    }
+
+    .cart-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.9rem;
+    }
+
+    .order-card {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 12px;
+      background: var(--bg);
+    }
+
+    .status-pill {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+    }
+    .st-pendiente { background: var(--warning-bg); color: var(--warning-text); }
+    .st-preparacion { background: #e0f2fe; color: #075985; }
+    .st-entregado { background: var(--ok-bg); color: var(--ok-text); }
+
+    .hidden { display: none !important; }
+    .muted { color: var(--muted); font-size: 0.88rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-wrap">
+      <div class="brand">
+        <span>Teriflor</span>
+        <span class="brand-badge">Floristería & Detalles</span>
+      </div>
+      <div class="nav-actions">
+        <button class="btn-outline tab-btn active" data-tab="catalogo">Catálogo</button>
+        <button class="btn-outline tab-btn" data-tab="pedido">
+          Pedido (<span id="cart-count">0</span>)
+        </button>
+        <button class="btn-outline tab-btn" data-tab="admin">Admin</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div>
+        <h1>Arreglos florales y detalles con entrega</h1>
+        <p>Elige tu ramo o combo, escribe tu dedicatoria y coordina envío o retiro sin mezclar datos con otros proyectos.</p>
+      </div>
+      <div class="rate-box">
+        <div><strong>Tasa referencia:</strong> <span id="rate-display"></span> Bs / USD</div>
+        <div class="muted">Almacenamiento aislado: <code>teriflor_state_v1</code></div>
+      </div>
+    </section>
+
+    <!-- VISTA CATÁLOGO -->
+    <section id="view-catalogo">
+      <div class="grid-catalog" id="catalog-list"></div>
+    </section>
+
+    <!-- VISTA PEDIDO -->
+    <section id="view-pedido" class="hidden">
+      <div class="layout-2col">
+        <div class="panel">
+          <h2>Tu carrito de Teriflor</h2>
+          <div id="cart-items"></div>
+          <div style="margin-top: 14px; font-weight: 700;" id="cart-total"></div>
+        </div>
+
+        <form class="panel" id="order-form">
+          <h2>Datos de entrega y pago</h2>
+          <div class="field">
+            <label for="cust-name">Nombre del cliente</label>
+            <input id="cust-name" required placeholder="Ej. María Pérez" />
+          </div>
+          <div class="field">
+            <label for="cust-phone">Teléfono / WhatsApp</label>
+            <input id="cust-phone" required placeholder="Ej. 0414-0000000" />
+          </div>
+          <div class="field">
+            <label for="delivery-type">Modalidad</label>
+            <select id="delivery-type">
+              <option value="Envío a domicilio">Envío a domicilio</option>
+              <option value="Retiro en tienda">Retiro en tienda</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="delivery-date">Fecha y franja horaria</label>
+            <input id="delivery-date" required placeholder="Ej. Hoy — Tarde (2:00 PM - 5:00 PM)" />
+          </div>
+          <div class="field">
+            <label for="delivery-address">Dirección o punto de referencia</label>
+            <input id="delivery-address" required placeholder="Sector, calle, edificio o retiro en local" />
+          </div>
+          <div class="field">
+            <label for="card-message">Dedicatoria para la tarjeta</label>
+            <textarea id="card-message" rows="2" placeholder="Mensaje especial (opcional)"></textarea>
+          </div>
+          <div class="field">
+            <label for="payment-ref">Referencia de pago / Método</label>
+            <input id="payment-ref" placeholder="Ej. Pago Móvil Ref. 849201" />
+          </div>
+          <button type="submit" class="btn-primary" style="width: 100%;">Registrar pedido</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- VISTA ADMIN -->
+    <section id="view-admin" class="hidden">
+      <div id="admin-lock" class="panel" style="max-width: 420px; margin: 0 auto;">
+        <h2>Acceso Administrador Teriflor</h2>
+        <p class="muted" style="margin-bottom: 12px;">PIN inicial: <code>2026</code> (cámbialo luego desde aquí mismo).</p>
+        <div class="field">
+          <label for="admin-pin-input">PIN</label>
+          <input id="admin-pin-input" type="password" placeholder="Ingresa el PIN" />
+        </div>
+        <button class="btn-primary" id="btn-unlock">Entrar al panel</button>
+      </div>
+
+      <div id="admin-dashboard" class="hidden">
+        <div class="layout-2col" style="margin-bottom: 20px;">
+          <div class="panel">
+            <h2>Nuevo arreglo / producto</h2>
+            <form id="product-form">
+              <div class="field">
+                <label for="prod-title">Nombre del arreglo</label>
+                <input id="prod-title" required placeholder="Ej. Ramo Rosas Clásicas x12" />
+              </div>
+              <div class="field">
+                <label for="prod-cat">Categoría</label>
+                <input id="prod-cat" required placeholder="Ej. Ramos / Aniversario" />
+              </div>
+              <div class="field">
+                <label for="prod-price">Precio (USD)</label>
+                <input id="prod-price" type="number" step="0.01" min="1" required placeholder="25" />
+              </div>
+              <button type="submit" class="btn-primary">Agregar al catálogo</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <h2>Ajustes rápidos de Teriflor</h2>
+            <div class="field">
+              <label for="rate-input">Tasa de cambio (Bs por USD)</label>
+              <input id="rate-input" type="number" step="0.01" min="1" />
+            </div>
+            <button class="btn-outline" id="btn-save-rate" style="margin-bottom: 16px;">Guardar tasa</button>
+
+            <div class="field">
+              <label for="new-pin-input">Cambiar PIN de Admin</label>
+              <input id="new-pin-input" type="password" placeholder="Nuevo PIN (4+ dígitos)" />
+            </div>
+            <button class="btn-outline" id="btn-save-pin">Actualizar PIN</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Pedidos registrados (<span id="orders-count">0</span>)</h2>
+          <div id="orders-list" style="margin-top: 12px;"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // =========================================================================
+    // CONFIGURACIÓN AISLADA DE TERIFLOR (NO TOCA LA BARBERÍA)
+    // =========================================================================
+    const STORAGE_KEY = "teriflor_state_v1";
+    const PIN_KEY = "teriflor_admin_pin_v1";
+
+    // Opcional: conecta aquí tu proyecto Supabase cuando tengas URL y Anon Key
+    const SUPABASE_CONFIG = {
+      url: "",
+      anonKey: ""
+    };
+
+    const DEFAULT_PRODUCTS = [
+      { id: "tf-1", title: "Ramo Rosas Clásicas (12 und)", category: "Romantico", priceUsd: 28 },
+      { id: "tf-2", title: "Caja Floral Premium con Bombones", category: "Cumpleaños", priceUsd: 35 },
+      { id: "tf-3", title: "Bouquet Silvestre de Temporada", category: "Detalles", priceUsd: 20 },
+      { id: "tf-4", title: "Combo Especial Aniversario + Tarjeta", category: "Aniversario", priceUsd: 42 }
+    ];
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) return JSON.parse(raw);
+      } catch (e) {}
+      return {
+        rateBs: 50,
+        products: DEFAULT_PRODUCTS,
+        cart: [],
+        orders: []
+      };
+    }
+
+    function saveState() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
+
+    function getAdminPin() {
+      return localStorage.getItem(PIN_KEY) || "2026";
+    }
+
+    let state = loadState();
+    let adminUnlocked = false;
+
+    function formatBs(usd) {
+      return (Number(usd) * Number(state.rateBs || 50)).toFixed(2);
+    }
+
+    // Navegación por pestañas
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+
+        ["catalogo", "pedido", "admin"].forEach((name) => {
+          document.getElementById("view-" + name).classList.toggle("hidden", name !== tab);
+        });
+        renderAll();
+      });
+    });
+
+    function renderCatalog() {
+      const wrap = document.getElementById("catalog-list");
+      wrap.innerHTML = state.products.map((p) => `
+        <div class="card">
+          <div>
+            <span class="tag">${p.category}</span>
+            <h3 style="font-size: 1.05rem; margin-bottom: 6px;">${p.title}</h3>
+          </div>
+          <div>
+            <div class="price-usd">$${Number(p.priceUsd).toFixed(2)}</div>
+            <div class="price-bs" style="margin-bottom: 10px;">Bs. ${formatBs(p.priceUsd)}</div>
+            <button class="btn-primary" style="width: 100%;" onclick="addToCart('${p.id}')">
+              Agregar al pedido
+            </button>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    window.addToCart = function(productId) {
+      const prod = state.products.find((p) => p.id === productId);
+      if (!prod) return;
+      const existing = state.cart.find((item) => item.id === productId);
+      if (existing) {
+        existing.qty += 1;
+      } else {
+        state.cart.push({ ...prod, qty: 1 });
+      }
+      saveState();
+      renderAll();
+    };
+
+    window.removeFromCart = function(productId) {
+      state.cart = state.cart.filter((item) => item.id !== productId);
+      saveState();
+      renderAll();
+    };
+
+    function renderCart() {
+      const list = document.getElementById("cart-items");
+      const totalEl = document.getElementById("cart-total");
+      const countEl = document.getElementById("cart-count");
+
+      const totalQty = state.cart.reduce((acc, i) => acc + i.qty, 0);
+      countEl.textContent = totalQty;
+
+      if (!state.cart.length) {
+        list.innerHTML = `<p class="muted">Aún no has agregado arreglos a tu pedido.</p>`;
+        totalEl.textContent = "Total: $0.00 (Bs. 0.00)";
+        return;
+      }
+
+      list.innerHTML = state.cart.map((item) => `
+        <div class="cart-item">
+          <div>
+            <strong>${item.title}</strong>
+            <div class="muted">${item.qty} x $${Number(item.priceUsd).toFixed(2)}</div>
+          </div>
+          <button class="btn-danger" onclick="removeFromCart('${item.id}')">Quitar</button>
+        </div>
+      `).join("");
+
+      const totalUsd = state.cart.reduce((acc, i) => acc + i.qty * Number(i.priceUsd), 0);
+      totalEl.textContent = `Total: $${totalUsd.toFixed(2)} (Bs. ${formatBs(totalUsd)})`;
+    }
+
+    document.getElementById("order-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (!state.cart.length) {
+        alert("Agrega al menos un arreglo antes de registrar el pedido.");
+        return;
+      }
+
+      const totalUsd = state.cart.reduce((acc, i) => acc + i.qty * Number(i.priceUsd), 0);
+      const order = {
+        id: "ORD-" + Date.now().toString().slice(-6),
+        customer: document.getElementById("cust-name").value.trim(),
+        phone: document.getElementById("cust-phone").value.trim(),
+        deliveryType: document.getElementById("delivery-type").value,
+        deliveryDate: document.getElementById("delivery-date").value.trim(),
+        address: document.getElementById("delivery-address").value.trim(),
+        message: document.getElementById("card-message").value.trim(),
+        paymentRef: document.getElementById("payment-ref").value.trim() || "Por confirmar",
+        items: state.cart.map((i) => `${i.qty}x ${i.title}`).join(", "),
+        totalUsd: totalUsd.toFixed(2),
+        status: "Pendiente",
+        createdAt: new Date().toLocaleString()
+      };
+
+      state.orders.unshift(order);
+      state.cart = [];
+      saveState();
+      e.target.reset();
+      alert("Pedido registrado con éxito: " + order.id);
+      renderAll();
+    });
+
+    // Admin
+    document.getElementById("btn-unlock").addEventListener("click", () => {
+      const pin = document.getElementById("admin-pin-input").value.trim();
+      if (pin === getAdminPin()) {
+        adminUnlocked = true;
+        document.getElementById("admin-pin-input").value = "";
+        renderAdmin();
+      } else {
+        alert("PIN incorrecto.");
+      }
+    });
+
+    document.getElementById("product-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const title = document.getElementById("prod-title").value.trim();
+      const category = document.getElementById("prod-cat").value.trim();
+      const priceUsd = parseFloat(document.getElementById("prod-price").value);
+      if (!title || !category || isNaN(priceUsd) || priceUsd <= 0) return;
+
+      state.products.push({
+        id: "tf-" + Date.now(),
+        title,
+        category,
+        priceUsd
+      });
+      saveState();
+      e.target.reset();
+      renderAll();
+    });
+
+    document.getElementById("btn-save-rate").addEventListener("click", () => {
+      const val = parseFloat(document.getElementById("rate-input").value);
+      if (!isNaN(val) && val > 0) {
+        state.rateBs = val;
+        saveState();
+        renderAll();
+        alert("Tasa actualizada.");
+      }
+    });
+
+    document.getElementById("btn-save-pin").addEventListener("click", () => {
+      const nextPin = document.getElementById("new-pin-input").value.trim();
+      if (nextPin.length < 4) {
+        alert("Usa al menos 4 caracteres para el PIN.");
+        return;
+      }
+      localStorage.setItem(PIN_KEY, nextPin);
+      document.getElementById("new-pin-input").value = "";
+      alert("PIN de administrador actualizado.");
+    });
+
+    window.updateOrderStatus = function(orderId, status) {
+      const ord = state.orders.find((o) => o.id === orderId);
+      if (!ord) return;
+      ord.status = status;
+      saveState();
+      renderOrders();
+    };
+
+    function renderOrders() {
+      const list = document.getElementById("orders-list");
+      document.getElementById("orders-count").textContent = state.orders.length;
+
+      if (!state.orders.length) {
+        list.innerHTML = `<p class="muted">Todavía no hay pedidos registrados.</p>`;
+        return;
+      }
+
+      list.innerHTML = state.orders.map((o) => {
+        const cls = o.status === "Entregado"
+          ? "st-entregado"
+          : o.status === "En preparación"
+          ? "st-preparacion"
+          : "st-pendiente";
+
+        return `
+          <div class="order-card">
+            <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+              <strong>${o.id} — ${o.customer}</strong>
+              <span class="status-pill ${cls}">${o.status}</span>
+            </div>
+            <div class="muted" style="margin-bottom:6px;">${o.items} — <strong>$${o.totalUsd}</strong> | Ref: ${o.paymentRef}</div>
+            <div style="font-size:0.88rem; margin-bottom:6px;">
+              <strong>${o.deliveryType}:</strong> ${o.deliveryDate} · ${o.address} (${o.phone})
+            </div>
+            ${o.message ? `<div style="font-size:0.86rem; margin-bottom:8px;"><em>Tarjeta: "${o.message}"</em></div>` : ""}
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn-outline" onclick="updateOrderStatus('${o.id}', 'Pendiente')">Pendiente</button>
+              <button class="btn-outline" onclick="updateOrderStatus('${o.id}', 'En preparación')">En preparación</button>
+              <button class="btn-primary" onclick="updateOrderStatus('${o.id}', 'Entregado')">Entregado</button>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function renderAdmin() {
+      document.getElementById("admin-lock").classList.toggle("hidden", adminUnlocked);
+      document.getElementById("admin-dashboard").classList.toggle("hidden", !adminUnlocked);
+      document.getElementById("rate-input").value = state.rateBs;
+      if (adminUnlocked) renderOrders();
+    }
+
+    function renderAll() {
+      document.getElementById("rate-display").textContent = Number(state.rateBs).toFixed(2);
+      renderCatalog();
+      renderCart();
+      renderAdmin();
+    }
+
+    renderAll();
+  </script>
+</body>
+</html>
