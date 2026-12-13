@@ -8,49 +8,16 @@ const SESSION_DURATION_MS = 15 * 60 * 1000;
 const CUT_TTL_MS = 24 * 60 * 60 * 1000;
 const TARGET_RIGHT_TURNS_DEG = 3 * 360;
 
-const cloudEnabled = Boolean(supabase && typeof supabase.from === "function");
+const SUPABASE_URL =
+  (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPABASE_URL) ||
+  "";
+const SUPABASE_ANON_KEY =
+  (typeof import.meta !== "undefined" &&
+    (import.meta.env?.VITE_SUPABASE_ANON_KEY ||
+      import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
+  "";
 
-const isUuid = (val = "") =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-    String(val || "").trim()
-  );
-
-class ErrorBoundary extends React.Component {
-  constructor(props) {
-    super(props);
-    this.state = { error: null };
-  }
-  static getDerivedStateFromError(error) {
-    return { error };
-  }
-  render() {
-    if (this.state.error) {
-      return (
-        <div className="min-h-screen bg-[#070D0A] text-zinc-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full rounded-3xl border border-rose-400/40 bg-zinc-900/90 p-6 space-y-4 text-center">
-            <h2 className="text-xl font-serif text-rose-300">
-              No se pudo mostrar la vista en este momento
-            </h2>
-            <p className="text-xs text-zinc-300 break-words">
-              {String(this.state.error?.message || this.state.error)}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                this.setState({ error: null });
-                window.location.reload();
-              }}
-              className="w-full py-3 rounded-full font-extrabold text-xs bg-gradient-to-r from-rose-500 via-amber-300 to-emerald-400 text-zinc-950"
-            >
-              Recargar aplicación
-            </button>
-          </div>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
+const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
 const normalizeCedula = (val = "") =>
   String(val || "")
@@ -92,7 +59,8 @@ function isWebAuthnSupported() {
 function readAdminFaceId() {
   try {
     const raw = localStorage.getItem(ADMIN_FACEID_KEY);
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    return JSON.parse(raw);
   } catch {
     return null;
   }
@@ -109,57 +77,54 @@ function writeAdminFaceId(record) {
 }
 
 const mapClientToDb = (c) => {
-  const payload = {
-    cedula: normalizeCedula(c.cedula || ""),
-    nombre: String(c.name || "").trim(),
-    telefono: String(c.phone || "").trim(),
+  const cleanCedula = normalizeCedula(c.cedula || "");
+  const cleanName = String(c.name || "").trim();
+  const slugSource =
+    cleanCedula || cleanName || String(c.phone || "").trim() || "anon";
+  const id =
+    c.id ||
+    `tcli_${slugSource.toLowerCase().replace(/[^a-z0-9]+/g, "_") || "anon"}`;
+  return {
+    id,
+    cedula: cleanCedula,
+    name: cleanName,
+    phone: String(c.phone || "").trim(),
     email: String(c.email || "").trim(),
     total_spent_usd: Number(c.totalSpentUSD || 0),
     visits: Array.isArray(c.visits) ? c.visits : [],
     updated_at: new Date().toISOString(),
   };
-  if (isUuid(c.id)) payload.id = c.id;
-  return payload;
 };
 
 const mapClientFromDb = (row) => ({
   id: row.id,
   cedula: normalizeCedula(row.cedula || ""),
-  name: row.nombre || row.name || "",
-  phone: row.telefono || row.phone || "",
-  email: row.email || "",
+  name: row.name || row.nombre || "",
+  phone: row.phone || row.telefono || "",
+  email: row.email || row.correo || "",
   totalSpentUSD: Number(row.total_spent_usd ?? row.totalSpentUSD ?? 0),
   visits: Array.isArray(row.visits) ? row.visits : [],
 });
 
-const mapPedidoToDb = (a, currentRate = 1) => {
-  const price = Number(a.priceUSD || 0);
-  const payload = {
-    cedula: normalizeCedula(a.cedula || ""),
-    detalle: `${a.serviceName || "Pedido"}${
-      a.modelStyle ? ` (${a.modelStyle})` : ""
-    }`,
-    monto_usd: price,
-    monto_bs: Number((price * Number(currentRate || 1)).toFixed(2)),
-    estado: a.status || "por_confirmar",
-    client_name: a.clientName || "",
-    phone: a.phone || "",
-    email: a.email || "",
-    service_id: a.serviceId || "",
-    service_name: a.serviceName || "",
-    model_style: a.modelStyle || "",
-    price_usd: price,
-    date: a.date || "",
-    time: a.time || "",
-    note: a.note || "",
-    payment_channel: a.paymentChannel || "",
-    reference: a.reference || "",
-    has_receipt: Boolean(a.hasReceipt),
-    status: a.status || "por_confirmar",
-  };
-  if (isUuid(a.id)) payload.id = a.id;
-  return payload;
-};
+const mapPedidoToDb = (a) => ({
+  id: a.id,
+  client_name: a.clientName || "",
+  phone: a.phone || "",
+  email: a.email || "",
+  service_id: a.serviceId || "",
+  service_name: a.serviceName || "",
+  model_style: a.modelStyle || "",
+  price_usd: Number(a.priceUSD || 0),
+  date: a.date || "",
+  time: a.time || "",
+  note: a.note || "",
+  payment_channel: a.paymentChannel || "",
+  reference: a.reference || "",
+  cedula: normalizeCedula(a.cedula || ""),
+  has_receipt: Boolean(a.hasReceipt),
+  status: a.status || "por_confirmar",
+  created_at: a.createdAt || new Date().toISOString(),
+});
 
 const mapPedidoFromDb = (row) => ({
   id: row.id,
@@ -167,17 +132,18 @@ const mapPedidoFromDb = (row) => ({
   phone: row.phone || "",
   email: row.email || "",
   serviceId: row.service_id || row.serviceId || "",
-  serviceName: row.service_name || row.serviceName || row.detalle || "",
+  serviceName: row.service_name || row.serviceName || "",
   modelStyle: row.model_style || row.modelStyle || "",
-  priceUSD: Number(row.price_usd ?? row.monto_usd ?? row.priceUSD ?? 0),
+  priceUSD: Number(row.price_usd ?? row.priceUSD ?? 0),
   date: row.date || "",
   time: row.time || "",
   note: row.note || "",
+  payment_channel: row.payment_channel || row.paymentChannel || "",
   paymentChannel: row.payment_channel || row.paymentChannel || "",
   reference: row.reference || "",
   cedula: normalizeCedula(row.cedula || ""),
   hasReceipt: Boolean(row.has_receipt ?? row.hasReceipt),
-  status: row.status || row.estado || "por_confirmar",
+  status: row.status || "por_confirmar",
   createdAt: row.created_at || row.createdAt || "",
 });
 
@@ -357,10 +323,34 @@ const COLOR_PALETTES = {
 };
 
 const HOME_CARDS = [
-  { id: "citas", title: "Pedidos", subtitle: "Agenda tu entrega", icon: "📅" },
-  { id: "servicio", title: "Arreglos", subtitle: "Ramos y combos", icon: "💐" },
-  { id: "cortes", title: "Estilos", subtitle: "Diseños y promos", icon: "🌹" },
-  { id: "productos", title: "Detalles", subtitle: "Chocolates y bases", icon: "🎁" },
+  {
+    id: "citas",
+    title: "Pedidos",
+    subtitle: "Agenda tu entrega",
+    icon: "📅",
+    targetTab: "citas",
+  },
+  {
+    id: "servicio",
+    title: "Arreglos",
+    subtitle: "Ramos y combos",
+    icon: "💐",
+    targetTab: "servicios_promo",
+  },
+  {
+    id: "cortes",
+    title: "Estilos",
+    subtitle: "Diseños y promos",
+    icon: "🌹",
+    targetTab: "servicios_promo",
+  },
+  {
+    id: "productos",
+    title: "Detalles",
+    subtitle: "Chocolates y bases",
+    icon: "🎁",
+    targetTab: "productos",
+  },
 ];
 
 const SNOWFLAKES = [
@@ -562,7 +552,12 @@ function SantaModal({ onClose }) {
         className="w-full max-w-sm rounded-3xl border border-amber-300/50 bg-gradient-to-b from-[#1E1116]/95 via-[#121C17]/95 to-[#0B0E11]/95 backdrop-blur-2xl p-6 text-center shadow-[inset_0_1px_0_rgba(255,255,255,0.25),0_25px_50px_rgba(0,0,0,0.75)] space-y-4"
       >
         <div className="mx-auto w-32 h-32 rounded-full bg-rose-500/15 border border-amber-300/40 flex items-center justify-center">
-          <svg viewBox="0 0 120 120" className="w-28 h-28" fill="none">
+          <svg
+            viewBox="0 0 120 120"
+            className="w-28 h-28"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
             <path
               d="M24 52C28 22 58 12 84 24C92 28 96 35 98 43L84 47C80 37 72 31 60 31C46 31 38 39 36 52H24Z"
               fill="#EF4444"
@@ -579,6 +574,7 @@ function SantaModal({ onClose }) {
             />
           </svg>
         </div>
+
         <div className="space-y-1.5">
           <span className="inline-block text-[10px] uppercase tracking-[0.2em] px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 font-semibold">
             3 CÍRCULOS A LA DERECHA ❄
@@ -586,8 +582,11 @@ function SantaModal({ onClose }) {
           <h2 className="text-3xl font-serif text-amber-300">
             ¡Feliz Navidad! 🎄🎅
           </h2>
-          <p className="text-base font-bold text-white">De parte de Teriflor</p>
+          <p className="text-base font-bold text-white">
+            De parte de Teriflor
+          </p>
         </div>
+
         <button
           type="button"
           onClick={onClose}
@@ -600,7 +599,7 @@ function SantaModal({ onClose }) {
   );
 }
 
-function TeriflorMain() {
+export default function App() {
   const [state, setState] = useState(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
@@ -664,78 +663,83 @@ function TeriflorMain() {
     if (!cloudEnabled || (!clientObj?.name && !clientObj?.cedula)) return;
     try {
       const payload = mapClientToDb(clientObj);
-      if (isUuid(clientObj.id)) {
-        const { error } = await supabase
-          .from("clientes")
-          .update(payload)
-          .eq("id", clientObj.id);
-        if (error) throw error;
-      } else {
-        const { data, error } = await supabase
-          .from("clientes")
-          .insert([payload])
-          .select("id")
-          .maybeSingle();
-        if (error) throw error;
-        if (data?.id) {
-          setState((prev) => ({
-            ...prev,
-            clients: (prev.clients || []).map((c) =>
-              c === clientObj ||
-              (clientObj.cedula &&
-                normalizeCedula(c.cedula || "") ===
-                  normalizeCedula(clientObj.cedula))
-                ? { ...c, id: data.id }
-                : c
-            ),
-          }));
-        }
-      }
+      const { error } = await supabase
+        .from("clientes")
+        .upsert([payload], { onConflict: "id" });
+      if (error) throw error;
       setCloudStatus("Supabase conectado");
     } catch (err) {
       setCloudStatus(`Local (${err?.code || err?.message || "clientes"})`);
     }
   }, []);
 
-  const syncPedidoToCloud = useCallback(
-    async (apptObj) => {
-      if (!cloudEnabled || !apptObj) return;
-      try {
-        const payload = mapPedidoToDb(apptObj, state.bcvRate);
-        if (isUuid(apptObj.id)) {
-          const { error } = await supabase
-            .from("pedidos")
-            .update(payload)
-            .eq("id", apptObj.id);
-          if (error) throw error;
-        } else {
-          const { data, error } = await supabase
-            .from("pedidos")
-            .insert([payload])
-            .select("id")
-            .maybeSingle();
-          if (error) throw error;
-          if (data?.id) {
-            setState((prev) => ({
-              ...prev,
-              appointments: (prev.appointments || []).map((a) =>
-                a === apptObj ||
-                (apptObj.reference &&
-                  a.reference === apptObj.reference &&
-                  a.date === apptObj.date)
-                  ? { ...a, id: data.id }
-                  : a
-              ),
-            }));
-          }
-        }
-        setCloudStatus("Supabase conectado");
-      } catch (err) {
-        setCloudStatus(`Local (${err?.code || err?.message || "pedidos"})`);
+  const syncPedidoToCloud = useCallback(async (apptObj) => {
+    if (!cloudEnabled || !apptObj?.id) return;
+    try {
+      const payload = mapPedidoToDb(apptObj);
+      const { error } = await supabase
+        .from("pedidos")
+        .upsert([payload], { onConflict: "id" });
+      if (error) throw error;
+      setCloudStatus("Supabase conectado");
+    } catch (err) {
+      setCloudStatus(`Local (${err?.code || err?.message || "pedidos"})`);
+    }
+  }, []);
+
+  const pullCloudData = useCallback(async () => {
+    if (!cloudEnabled) return;
+    try {
+      const [tasaRes, clientesRes, pedidosRes] = await Promise.all([
+        supabase
+          .from("tasa_bcv")
+          .select("*")
+          .order("actualizada_en", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase.from("clientes").select("*"),
+        supabase.from("pedidos").select("*"),
+      ]);
+
+      const firstError =
+        tasaRes.error || clientesRes.error || pedidosRes.error || null;
+      if (firstError) {
+        setCloudStatus(
+          `Local (${firstError.code || firstError.message || "Supabase"})`
+        );
+        return;
       }
-    },
-    [state.bcvRate]
-  );
+
+      const latestRate = Number(
+        tasaRes.data?.tasa ?? tasaRes.data?.valor ?? tasaRes.data?.rate ?? 0
+      );
+
+      setState((prev) => ({
+        ...prev,
+        bcvRate: latestRate > 0 ? latestRate : prev.bcvRate,
+        bcvLastSync:
+          latestRate > 0
+            ? tasaRes.data?.actualizada_en || new Date().toLocaleString("es-VE")
+            : prev.bcvLastSync,
+        clients: Array.isArray(clientesRes.data)
+          ? clientesRes.data.map(mapClientFromDb)
+          : prev.clients,
+        appointments: Array.isArray(pedidosRes.data)
+          ? pedidosRes.data.map(mapPedidoFromDb)
+          : prev.appointments,
+      }));
+      if (latestRate > 0) {
+        setBcvInput(String(latestRate));
+      }
+      setCloudStatus("Supabase conectado");
+    } catch (err) {
+      setCloudStatus(`Local (${err?.code || err?.message || "sin conexión"})`);
+    }
+  }, []);
+
+  useEffect(() => {
+    pullCloudData();
+  }, [pullCloudData]);
 
   const [now, setNow] = useState(Date.now());
   const [mode, setMode] = useState("cliente");
@@ -866,73 +870,25 @@ function TeriflorMain() {
   const [importStatus, setImportStatus] = useState("");
   const [historyFilter, setHistoryFilter] = useState("");
 
-  const pullCloudData = useCallback(async () => {
-    if (!cloudEnabled) return;
-    try {
-      const [tasaRes, clientesRes, pedidosRes] = await Promise.all([
-        supabase
-          .from("tasa_bcv")
-          .select("*")
-          .order("actualizada_en", { ascending: false })
-          .limit(1)
-          .maybeSingle(),
-        supabase.from("clientes").select("*"),
-        supabase.from("pedidos").select("*"),
-      ]);
-
-      const firstError =
-        tasaRes.error || clientesRes.error || pedidosRes.error || null;
-      if (firstError) {
-        setCloudStatus(
-          `Local (${firstError.code || firstError.message || "Supabase"})`
-        );
-        return;
-      }
-
-      const latestRate = Number(
-        tasaRes.data?.tasa ?? tasaRes.data?.valor ?? tasaRes.data?.rate ?? 0
-      );
-
-      setState((prev) => ({
-        ...prev,
-        bcvRate: latestRate > 0 ? latestRate : prev.bcvRate,
-        bcvLastSync:
-          latestRate > 0
-            ? tasaRes.data?.actualizada_en || new Date().toLocaleString("es-VE")
-            : prev.bcvLastSync,
-        clients:
-          Array.isArray(clientesRes.data) && clientesRes.data.length > 0
-            ? clientesRes.data.map(mapClientFromDb)
-            : prev.clients,
-        appointments:
-          Array.isArray(pedidosRes.data) && pedidosRes.data.length > 0
-            ? pedidosRes.data.map(mapPedidoFromDb)
-            : prev.appointments,
-      }));
-      if (latestRate > 0) {
-        setBcvInput(String(latestRate));
-      }
-      setCloudStatus("Supabase conectado");
-    } catch (err) {
-      setCloudStatus(`Local (${err?.code || err?.message || "sin conexión"})`);
-    }
-  }, []);
-
-  useEffect(() => {
-    pullCloudData();
-  }, [pullCloudData]);
-
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {}
+    } catch {
+      setCloudStatus(
+        cloudEnabled
+          ? "Supabase activo • Almacenamiento local lleno"
+          : "Almacenamiento local lleno"
+      );
+    }
   }, [state]);
 
   useEffect(() => {
     let active = true;
-    fetch("https://ve.dolarapi.com/v1/dolares/oficial")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+    const fetchBcv = async () => {
+      try {
+        const res = await fetch("https://ve.dolarapi.com/v1/dolares/oficial");
+        if (!res.ok) return;
+        const data = await res.json();
         const rate = Number(data?.promedio || data?.venta || data?.compra);
         if (active && rate > 0) {
           setBcvInput(String(rate));
@@ -951,8 +907,9 @@ function TeriflorMain() {
           });
           syncTasaBcvToCloud(rate);
         }
-      })
-      .catch(() => {});
+      } catch {}
+    };
+    fetchBcv();
     return () => {
       active = false;
     };
@@ -1006,7 +963,9 @@ function TeriflorMain() {
   }, []);
 
   useEffect(() => {
-    if (state.clientSession || !expiredSessionRef.current) return;
+    if (state.clientSession) return;
+    if (!expiredSessionRef.current) return;
+
     const expired = expiredSessionRef.current;
     expiredSessionRef.current = null;
     setAuthForm({
@@ -1039,7 +998,8 @@ function TeriflorMain() {
 
       const x = e.clientX;
       const y = e.clientY;
-      if (Math.hypot(x - info.startX, y - info.startY) > 8) {
+      const distFromStart = Math.hypot(x - info.startX, y - info.startY);
+      if (distFromStart > 8) {
         info.moved = true;
       }
 
@@ -1066,7 +1026,13 @@ function TeriflorMain() {
         Math.round((info.rightDeg / TARGET_RIGHT_TURNS_DEG) * 100)
       );
 
-      setDragState({ id: info.id, x, y, deg: info.rightDeg, turnsPct });
+      setDragState({
+        id: info.id,
+        x,
+        y,
+        deg: info.rightDeg,
+        turnsPct,
+      });
 
       if (info.rightDeg >= TARGET_RIGHT_TURNS_DEG) {
         dragInfoRef.current = null;
@@ -1081,6 +1047,7 @@ function TeriflorMain() {
       if (!info) return;
       dragInfoRef.current = null;
       setDragState(null);
+
       if (!info.moved) {
         triggerExplosion(e.clientX || info.startX, e.clientY || info.startY);
       }
@@ -1110,7 +1077,13 @@ function TeriflorMain() {
       rightDeg: 0,
       moved: false,
     };
-    setDragState({ id: flake.id, x, y, deg: 0, turnsPct: 0 });
+    setDragState({
+      id: flake.id,
+      x,
+      y,
+      deg: 0,
+      turnsPct: 0,
+    });
   };
 
   const palette = COLOR_PALETTES[state.paletteId] || COLOR_PALETTES.navidad;
@@ -1121,6 +1094,15 @@ function TeriflorMain() {
     state.clientSession && now < state.clientSession.expiresAt
       ? state.clientSession
       : null;
+
+  useEffect(() => {
+    if (activeSession?.cedula) {
+      setBooking((prev) => ({
+        ...prev,
+        cedula: normalizeCedula(activeSession.cedula),
+      }));
+    }
+  }, [activeSession]);
 
   const remainingSec = activeSession
     ? Math.max(0, Math.floor((activeSession.expiresAt - now) / 1000))
@@ -1185,8 +1167,7 @@ function TeriflorMain() {
           name: name || `Cliente ${cedula}`,
           phone: apt.phone || "",
           email: apt.email || "",
-          totalSpentUSD:
-            apt.status === "completada" ? Number(apt.priceUSD || 0) : 0,
+          totalSpentUSD: apt.status === "completada" ? Number(apt.priceUSD || 0) : 0,
           visits:
             apt.status === "completada"
               ? [
@@ -1255,9 +1236,12 @@ function TeriflorMain() {
       if (navigator?.clipboard?.writeText) {
         await navigator.clipboard.writeText(String(text || ""));
       }
-    } catch {}
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(""), 1600);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 1600);
+    } catch {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 1600);
+    }
   };
 
   const handleUpdateServicePrice = (serviceId, nextPriceRaw) => {
@@ -1387,8 +1371,12 @@ function TeriflorMain() {
             String(c.name || "").trim().toLowerCase() ===
             cleanName.toLowerCase()
         );
-        if (clientMatch?.cedula) cedula = normalizeCedula(clientMatch.cedula);
-        if (clientMatch?.name) resolvedName = clientMatch.name;
+        if (clientMatch?.cedula) {
+          cedula = normalizeCedula(clientMatch.cedula);
+        }
+        if (clientMatch?.name) {
+          resolvedName = clientMatch.name;
+        }
       }
 
       if (!cedula && cleanName) {
@@ -1397,7 +1385,9 @@ function TeriflorMain() {
             String(a.clientName || "").trim().toLowerCase() ===
               cleanName.toLowerCase() && a.cedula
         );
-        if (apptMatch?.cedula) cedula = normalizeCedula(apptMatch.cedula);
+        if (apptMatch?.cedula) {
+          cedula = normalizeCedula(apptMatch.cedula);
+        }
       }
 
       const key = cedula || `name:${(resolvedName || "cliente").toLowerCase()}`;
@@ -1422,14 +1412,18 @@ function TeriflorMain() {
             .select("*")
             .eq("cedula", cleanCedula)
             .maybeSingle();
-          if (!error && data) return mapClientFromDb(data);
+          if (!error && data) {
+            return mapClientFromDb(data);
+          }
         } catch {}
       }
 
       const localClient = (state.clients || []).find(
         (c) => normalizeCedula(c.cedula || "") === cleanCedula
       );
-      if (localClient) return { ...localClient, cedula: cleanCedula };
+      if (localClient) {
+        return { ...localClient, cedula: cleanCedula };
+      }
 
       const apptMatch = (state.appointments || []).find(
         (a) => normalizeCedula(a.cedula || "") === cleanCedula
@@ -1486,7 +1480,9 @@ function TeriflorMain() {
         ),
       }));
 
-      if (savedClient) syncClientToCloud(savedClient);
+      if (savedClient) {
+        syncClientToCloud(savedClient);
+      }
 
       setBooking((prev) => ({
         ...prev,
@@ -1522,7 +1518,10 @@ function TeriflorMain() {
           const credential = await navigator.credentials.create({
             publicKey: {
               challenge,
-              rp: { name: "Teriflor Admin", id: hostname },
+              rp: {
+                name: "Teriflor Admin",
+                id: hostname,
+              },
               user: {
                 id: crypto.getRandomValues(new Uint8Array(16)),
                 name: "admin@teriflor.local",
@@ -1582,7 +1581,9 @@ function TeriflorMain() {
           "Face ID de administrador activado (modo de prueba local)"
         ),
       }));
-      setConfigMsg("Face ID de administrador activado (modo de prueba local).");
+      setConfigMsg(
+        "Face ID de administrador activado (modo de prueba local)."
+      );
     } catch (err) {
       setConfigMsg(err.message || "No se pudo activar Face ID.");
     } finally {
@@ -1608,22 +1609,30 @@ function TeriflorMain() {
         String(adminFaceId.credentialIdB64Url).startsWith("teriflor_faceid_");
 
       if (supportsWebAuthn && hostname && !isLocalSim) {
-        const challenge = crypto.getRandomValues(new Uint8Array(32));
-        const assertion = await navigator.credentials.get({
-          publicKey: {
-            challenge,
-            rpId: hostname,
-            allowCredentials: [
-              {
-                id: base64UrlToBuffer(adminFaceId.credentialIdB64Url),
-                type: "public-key",
-              },
-            ],
-            userVerification: "required",
-            timeout: 60000,
-          },
-        });
-        if (!assertion) throw new Error("No se pudo verificar el rostro.");
+        try {
+          const challenge = crypto.getRandomValues(new Uint8Array(32));
+          const assertion = await navigator.credentials.get({
+            publicKey: {
+              challenge,
+              rpId: hostname,
+              allowCredentials: [
+                {
+                  id: base64UrlToBuffer(adminFaceId.credentialIdB64Url),
+                  type: "public-key",
+                },
+              ],
+              userVerification: "required",
+              timeout: 60000,
+            },
+          });
+          if (!assertion) {
+            throw new Error("No se pudo verificar el rostro.");
+          }
+        } catch (err) {
+          if (err?.name === "NotAllowedError") {
+            throw new Error("Face ID cancelado o no reconocido.");
+          }
+        }
       } else {
         await new Promise((resolve) => setTimeout(resolve, 600));
       }
@@ -1735,9 +1744,7 @@ function TeriflorMain() {
     const phoneDigits = normalizePhoneDigits(cleanPhone);
 
     if (cleanCedula.length < 4) {
-      setAuthNotice(
-        "La cédula es obligatoria para registrarte y entrar luego con ella."
-      );
+      setAuthNotice("La cédula es obligatoria para registrarte y entrar luego con ella.");
       return;
     }
     if (!cleanName || phoneDigits.length < 7 || !isValidEmail(cleanEmail)) {
@@ -1805,8 +1812,7 @@ function TeriflorMain() {
   const commissionDueUSD = confirmedUSD * (commRate / 100);
   const todayKey = getDayKey(now);
   const isTodayCommissionSettled =
-    commissionDueUSD <= 0.0001 ||
-    Boolean(state.settledCommissionDays?.[todayKey]);
+    commissionDueUSD <= 0.0001 || Boolean(state.settledCommissionDays?.[todayKey]);
   const isConfirmBlocked = !isTodayCommissionSettled;
 
   const selectedServiceObj =
@@ -2004,7 +2010,9 @@ function TeriflorMain() {
       phone: target.phone || "",
       email: target.email || "",
     });
-    const updatedFiados = [...state.fiados];
+    let updatedFiados = [...state.fiados];
+    let touchedClient = null;
+    let createdFiado = null;
 
     const ensureClient = (cedula, name, phone, email) => {
       const cleanCed = normalizeCedula(cedula || "");
@@ -2022,13 +2030,13 @@ function TeriflorMain() {
       );
     };
 
-    const idx = ensureClient(
-      target.cedula,
-      target.clientName,
-      target.phone,
-      target.email
-    );
-    if (nextStatus === "completada" && target.status !== "completada" && idx >= 0) {
+    if (nextStatus === "completada" && target.status !== "completada") {
+      const idx = ensureClient(
+        target.cedula,
+        target.clientName,
+        target.phone,
+        target.email
+      );
       const c = updatedClients[idx];
       updatedClients[idx] = {
         ...c,
@@ -2044,12 +2052,21 @@ function TeriflorMain() {
           ...(c.visits || []),
         ],
       };
+      touchedClient = updatedClients[idx];
+    } else {
+      const idx = ensureClient(
+        target.cedula,
+        target.clientName,
+        target.phone,
+        target.email
+      );
+      touchedClient = updatedClients[idx];
     }
-    const touchedClient = idx >= 0 ? updatedClients[idx] : null;
 
     if (nextStatus === "fiado" && target.status !== "fiado") {
+      ensureClient(target.cedula, target.clientName, target.phone, target.email);
       const amt = Number(target.priceUSD || 0);
-      updatedFiados.unshift({
+      createdFiado = {
         id: "tf_" + Date.now(),
         clientName: target.clientName,
         cedula: normalizeCedula(target.cedula || ""),
@@ -2067,7 +2084,8 @@ function TeriflorMain() {
             note: `Pedido ${target.serviceName}`,
           },
         ],
-      });
+      };
+      updatedFiados.unshift(createdFiado);
     }
 
     setState((prev) => ({
@@ -2084,6 +2102,9 @@ function TeriflorMain() {
 
     syncPedidoToCloud(updatedAppt);
     if (touchedClient) syncClientToCloud(touchedClient);
+    if (createdFiado) {
+      // Se mantiene guardado localmente en fiados sin requerir tabla extra
+    }
   };
 
   const fiadoClientsSummary = useMemo(() => {
@@ -2102,7 +2123,9 @@ function TeriflorMain() {
         remainingUSD: 0,
         records: [],
       };
-      if (identity.cedula && !current.cedula) current.cedula = identity.cedula;
+      if (identity.cedula && !current.cedula) {
+        current.cedula = identity.cedula;
+      }
       if (identity.displayName && current.clientName.startsWith("Cliente ")) {
         current.clientName = identity.displayName;
       }
@@ -2133,7 +2156,9 @@ function TeriflorMain() {
     if (!profile) return;
 
     let remainingBudget = fullPay ? Infinity : Number(amountToPay || 0);
-    if (!fullPay && (isNaN(remainingBudget) || remainingBudget <= 0)) return;
+    if (!fullPay && (isNaN(remainingBudget) || remainingBudget <= 0)) {
+      return;
+    }
 
     let appliedTotal = 0;
     const updatedFiados = (state.fiados || []).map((f) => {
@@ -2150,6 +2175,16 @@ function TeriflorMain() {
       const nextRem = Math.max(0, Number((currentRem - payNow).toFixed(2)));
       const isNowPaid = nextRem <= 0.009;
 
+      const mv = {
+        id: "tmv_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
+        date: new Date().toLocaleString("es-VE"),
+        type: isNowPaid ? "Pago completo" : "Abono",
+        amountUSD: payNow,
+        note:
+          noteText?.trim() ||
+          (isNowPaid ? "Saldo liquidado" : "Abono registrado"),
+      };
+
       return {
         ...f,
         cedula: fIdentity.cedula || normalizeCedula(f.cedula || ""),
@@ -2157,18 +2192,7 @@ function TeriflorMain() {
         paid: isNowPaid,
         status: isNowPaid ? "pagado" : "abonado",
         paidAt: isNowPaid ? new Date().toLocaleString("es-VE") : f.paidAt,
-        movements: [
-          {
-            id: "tmv_" + Date.now() + "_" + Math.random().toString(36).slice(2, 5),
-            date: new Date().toLocaleString("es-VE"),
-            type: isNowPaid ? "Pago completo" : "Abono",
-            amountUSD: payNow,
-            note:
-              noteText?.trim() ||
-              (isNowPaid ? "Saldo liquidado" : "Abono registrado"),
-          },
-          ...(f.movements || []),
-        ],
+        movements: [mv, ...(f.movements || [])],
       };
     });
 
@@ -2513,11 +2537,9 @@ function TeriflorMain() {
 
         {showRegFields && (
           <div className="space-y-2.5 pt-3 border-t border-white/15">
-            <p
-              className={`text-[11px] ${palette.mutedAccentText} font-semibold`}
-            >
-              Registro de usuario nuevo — completa tus 4 datos y se guardarán
-              para tus próximos ingresos:
+            <p className={`text-[11px] ${palette.mutedAccentText} font-semibold`}>
+              Registro de usuario nuevo — completa tus 4 datos y se guardarán para
+              tus próximos ingresos:
             </p>
             <input
               type="text"
@@ -2728,7 +2750,6 @@ function TeriflorMain() {
 
           <div className="flex items-center gap-2 shrink-0">
             <button
-              type="button"
               onClick={() => setMode("cliente")}
               className={`px-3.5 py-1.5 rounded-full text-[11px] font-semibold border transition ${
                 mode === "cliente"
@@ -2740,7 +2761,6 @@ function TeriflorMain() {
             </button>
             {mode === "admin" && adminUnlocked ? (
               <button
-                type="button"
                 onClick={() => {
                   setAdminUnlocked(false);
                   setPinInput("");
@@ -2752,7 +2772,6 @@ function TeriflorMain() {
               </button>
             ) : (
               <button
-                type="button"
                 onClick={() => setMode("admin")}
                 className={`px-3.5 py-1.5 rounded-full text-[11px] font-semibold border transition ${
                   mode === "admin"
@@ -2769,20 +2788,22 @@ function TeriflorMain() {
         {mode === "admin" && adminUnlocked && (
           <div className="border-t border-white/10 bg-black/35 backdrop-blur-xl">
             <div className="max-w-3xl mx-auto px-3 py-2 flex items-center gap-1.5 overflow-x-auto">
-              {adminSections.map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setAdminTab(key)}
-                  className={`px-3.5 py-1.5 rounded-full text-[11px] font-semibold tracking-wider shrink-0 transition ${
-                    adminTab === key
-                      ? palette.activePill
-                      : "text-zinc-300 hover:bg-white/10"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+              {adminSections.map(([key, label]) => {
+                const active = adminTab === key;
+                return (
+                  <button
+                    key={key}
+                    onClick={() => setAdminTab(key)}
+                    className={`px-3.5 py-1.5 rounded-full text-[11px] font-semibold tracking-wider shrink-0 transition ${
+                      active
+                        ? palette.activePill
+                        : "text-zinc-300 hover:bg-white/10"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -2827,7 +2848,7 @@ function TeriflorMain() {
                     key={idx}
                     className={`h-3 w-3 rounded-full border ${
                       pinInput.length > idx
-                        ? "bg-amber-300 border-amber-300"
+                        ? `${palette.badgeSoft} bg-amber-300 border-amber-300`
                         : "border-white/35 bg-transparent"
                     }`}
                   />
@@ -2929,7 +2950,6 @@ function TeriflorMain() {
                     {todayKey}. Confirmar pedidos está bloqueado hasta liberarla.
                   </span>
                   <button
-                    type="button"
                     onClick={() => setAdminTab("comisiones")}
                     className={`px-4 py-2 rounded-full font-bold ${palette.primaryBtn}`}
                   >
@@ -2982,7 +3002,9 @@ function TeriflorMain() {
                       >
                         ${pendingFiadosUSD.toFixed(2)}
                       </p>
-                      <p className="text-zinc-400">Bs. {toBs(pendingFiadosUSD)}</p>
+                      <p className="text-zinc-400">
+                        Bs. {toBs(pendingFiadosUSD)}
+                      </p>
                     </div>
                     <div className={`${panelCard} p-4`}>
                       <p className="text-zinc-300">Clientes (A–Z)</p>
@@ -3066,7 +3088,9 @@ function TeriflorMain() {
                     {(state.activityHistory || []).slice(0, 3).map((log) => (
                       <div key={log.id} className={`${subCard} p-3`}>
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className={`font-semibold ${palette.accentText}`}>
+                          <span
+                            className={`font-semibold ${palette.accentText}`}
+                          >
                             {log.module}
                           </span>
                           <span className="text-zinc-400">{log.timestamp}</span>
@@ -3438,7 +3462,6 @@ function TeriflorMain() {
 
                               <div className="flex flex-wrap gap-1.5">
                                 <button
-                                  type="button"
                                   disabled={isConfirmBlocked}
                                   onClick={() =>
                                     updateAppointmentStatus(a.id, "completada")
@@ -3452,7 +3475,6 @@ function TeriflorMain() {
                                   Confirmar pedido
                                 </button>
                                 <button
-                                  type="button"
                                   onClick={() =>
                                     updateAppointmentStatus(a.id, "fiado")
                                   }
@@ -3461,7 +3483,6 @@ function TeriflorMain() {
                                   Fiado
                                 </button>
                                 <button
-                                  type="button"
                                   onClick={() =>
                                     updateAppointmentStatus(a.id, "cancelada")
                                   }
@@ -3535,7 +3556,6 @@ function TeriflorMain() {
                       </div>
                     </div>
                     <button
-                      type="button"
                       onClick={() =>
                         setState((prev) => ({
                           ...prev,
@@ -3566,7 +3586,6 @@ function TeriflorMain() {
                         className="px-3 py-2 rounded-xl bg-black/40 border border-white/15"
                       />
                       <button
-                        type="button"
                         onClick={() =>
                           setState((prev) => {
                             const updated = {
@@ -3654,7 +3673,9 @@ function TeriflorMain() {
                       <p className={`text-base font-bold ${palette.accentText}`}>
                         ${pendingFiadosUSD.toFixed(2)}
                       </p>
-                      <p className="text-zinc-400">Bs. {toBs(pendingFiadosUSD)}</p>
+                      <p className="text-zinc-400">
+                        Bs. {toBs(pendingFiadosUSD)}
+                      </p>
                     </div>
                   </div>
                 </div>
@@ -4869,9 +4890,7 @@ function TeriflorMain() {
                         <p className="text-base font-extrabold text-white tracking-wide">
                           {card.title}
                         </p>
-                        <p
-                          className={`text-[11px] font-medium ${palette.accentText}`}
-                        >
+                        <p className={`text-[11px] font-medium ${palette.accentText}`}>
                           {card.subtitle}
                         </p>
                       </div>
@@ -5108,15 +5127,17 @@ function TeriflorMain() {
                 </section>
 
                 <section className={`${panelCard} p-4 space-y-3`}>
-                  <div>
-                    <span
-                      className={`text-[10px] uppercase tracking-[0.2em] ${palette.mutedAccentText} font-semibold`}
-                    >
-                      PUBLICIDADES Y ESTILOS • DESLIZA HORIZONTAL →
-                    </span>
-                    <h3 className="text-lg font-serif text-white">
-                      Estilos y Promociones {isChristmas ? "🎄" : ""}
-                    </h3>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span
+                        className={`text-[10px] uppercase tracking-[0.2em] ${palette.mutedAccentText} font-semibold`}
+                      >
+                        PUBLICIDADES Y ESTILOS • DESLIZA HORIZONTAL →
+                      </span>
+                      <h3 className="text-lg font-serif text-white">
+                        Estilos y Promociones {isChristmas ? "🎄" : ""}
+                      </h3>
+                    </div>
                   </div>
 
                   <div className="flex gap-3 overflow-x-auto pb-2">
@@ -5756,9 +5777,7 @@ function TeriflorMain() {
                           <input
                             type="text"
                             placeholder="Cédula del pagador"
-                            value={
-                              booking.cedula || activeSession?.cedula || ""
-                            }
+                            value={booking.cedula}
                             onChange={(e) =>
                               setBooking({
                                 ...booking,
@@ -5875,7 +5894,6 @@ function TeriflorMain() {
                       </div>
                       <div className="p-3 pt-0">
                         <button
-                          type="button"
                           onClick={() => addToCart(p.id)}
                           className={`w-full py-2 rounded-full text-xs font-bold ${palette.secondaryPillBtn}`}
                         >
@@ -5895,7 +5913,6 @@ function TeriflorMain() {
                       {toBs(cartTotalUSD)})
                     </span>
                     <button
-                      type="button"
                       onClick={() => {
                         setState((prev) => ({
                           ...prev,
@@ -5976,7 +5993,6 @@ function TeriflorMain() {
                     </div>
 
                     <button
-                      type="button"
                       onClick={() => {
                         setAuthForm({
                           cedula: "",
@@ -6016,7 +6032,6 @@ function TeriflorMain() {
         <nav className="fixed bottom-3 left-1/2 -translate-x-1/2 z-40 w-[95%] max-w-xl rounded-full border border-white/25 bg-white/[0.08] backdrop-blur-2xl px-2 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_20px_45px_rgba(0,0,0,0.65)]">
           <div className="grid grid-cols-5 items-center text-center">
             <button
-              type="button"
               onClick={() => setNavTab("servicios_promo")}
               className={`py-2 rounded-full flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
                 navTab === "servicios_promo"
@@ -6029,7 +6044,6 @@ function TeriflorMain() {
             </button>
 
             <button
-              type="button"
               onClick={() => {
                 setBookingStep(1);
                 setNavTab("citas");
@@ -6047,7 +6061,6 @@ function TeriflorMain() {
                 <SantaHat className="w-7 h-5 -top-7 -left-1 -rotate-12 z-20 pointer-events-none absolute" />
               )}
               <button
-                type="button"
                 onClick={() => setNavTab("inicio")}
                 className={`-mt-5 py-2.5 px-3.5 rounded-full flex flex-col items-center justify-center font-extrabold shadow-xl transition ${
                   navTab === "inicio"
@@ -6061,7 +6074,6 @@ function TeriflorMain() {
             </div>
 
             <button
-              type="button"
               onClick={() => setNavTab("productos")}
               className={`py-2 rounded-full flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
                 navTab === "productos" ? palette.accentText : "text-zinc-200"
@@ -6072,7 +6084,6 @@ function TeriflorMain() {
             </button>
 
             <button
-              type="button"
               onClick={() => setNavTab("perfil")}
               className={`py-2 rounded-full flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
                 navTab === "perfil" ? palette.accentText : "text-zinc-200"
@@ -6088,18 +6099,10 @@ function TeriflorMain() {
       <footer className="relative z-20 max-w-3xl mx-auto px-4 pt-6 pb-4 flex items-center justify-center gap-2.5 text-xs text-zinc-300">
         {renderBrandCircle("h-7 w-7", "text-xs", true)}
         <span>
-          Teriflor {isChristmas ? "• Navidad 🎄 " : ""}• Desarrollado por
-          Swuit_Web
+          Teriflor {isChristmas ? "• Navidad 🎄 " : ""}•
+          Desarrollado por Swuit_Web
         </span>
       </footer>
     </div>
-  );
-}
-
-export default function App() {
-  return (
-    <ErrorBoundary>
-      <TeriflorMain />
-    </ErrorBoundary>
   );
 }
