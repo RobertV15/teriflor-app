@@ -18,21 +18,26 @@ const SUPABASE_ANON_KEY =
 
 const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
-async function sbRequest(path, { method = "GET", body } = {}) {
+async function sbRequest(path, { method = "GET", body, schema = "public" } = {}) {
   if (!cloudEnabled) return null;
   const base = SUPABASE_URL.trim().replace(/\/+$/, "");
   const apiKey = SUPABASE_ANON_KEY.trim();
+  const cleanPath = String(path || "").replace(/^\/+/, "");
 
   const headers = {
     apikey: apiKey,
     "Content-Type": "application/json",
-    Prefer: "resolution=merge-duplicates,return=representation",
+    "Accept-Profile": schema,
+    "Content-Profile": schema,
   };
+  if (method !== "GET" && method !== "HEAD") {
+    headers.Prefer = "resolution=merge-duplicates,return=representation";
+  }
   if (apiKey.startsWith("eyJ")) {
     headers.Authorization = `Bearer ${apiKey}`;
   }
 
-  const res = await fetch(`${base}/rest/v1/${path}`, {
+  const res = await fetch(`${base}/rest/v1/${cleanPath}`, {
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
@@ -752,43 +757,62 @@ export default function App() {
 
   const pullCloudData = useCallback(async () => {
     if (!cloudEnabled) return;
+    let hadError = null;
     try {
-      const [dbClients, dbAppts, dbFiados] = await Promise.all([
+      const [clientsRes, apptsRes, fiadosRes, cfgRes] = await Promise.allSettled([
         sbRequest("teriflor_clients?select=*"),
         sbRequest("teriflor_appointments?select=*"),
         sbRequest("teriflor_fiados?select=*"),
+        sbRequest("teriflor_config?id=eq.main&select=*"),
       ]);
+
+      const dbClients =
+        clientsRes.status === "fulfilled" && Array.isArray(clientsRes.value)
+          ? clientsRes.value
+          : null;
+      const dbAppts =
+        apptsRes.status === "fulfilled" && Array.isArray(apptsRes.value)
+          ? apptsRes.value
+          : null;
+      const dbFiados =
+        fiadosRes.status === "fulfilled" && Array.isArray(fiadosRes.value)
+          ? fiadosRes.value
+          : null;
+      const cfgRows =
+        cfgRes.status === "fulfilled" && Array.isArray(cfgRes.value)
+          ? cfgRes.value
+          : null;
+
+      if (!dbClients && clientsRes.status === "rejected") {
+        hadError = clientsRes.reason?.message || "Error al leer clientes";
+      } else if (!dbAppts && apptsRes.status === "rejected") {
+        hadError = apptsRes.reason?.message || "Error al leer pedidos";
+      } else if (!dbFiados && fiadosRes.status === "rejected") {
+        hadError = fiadosRes.reason?.message || "Error al leer fiados";
+      }
 
       let remotePalette = null;
       let remoteSnow = null;
-      try {
-        const cfgRows = await sbRequest("teriflor_config?id=eq.main&select=*");
-        if (Array.isArray(cfgRows) && cfgRows[0]) {
-          if (cfgRows[0].palette_id && COLOR_PALETTES[cfgRows[0].palette_id]) {
-            remotePalette = cfgRows[0].palette_id;
-          }
-          if (typeof cfgRows[0].snow_enabled === "boolean") {
-            remoteSnow = cfgRows[0].snow_enabled;
-          }
+      if (cfgRows && cfgRows[0]) {
+        if (cfgRows[0].palette_id && COLOR_PALETTES[cfgRows[0].palette_id]) {
+          remotePalette = cfgRows[0].palette_id;
         }
-      } catch {}
+        if (typeof cfgRows[0].snow_enabled === "boolean") {
+          remoteSnow = cfgRows[0].snow_enabled;
+        }
+      }
 
       setState((prev) => ({
         ...prev,
         paletteId: remotePalette || prev.paletteId || "navidad",
         snowEnabled:
           typeof remoteSnow === "boolean" ? remoteSnow : prev.snowEnabled,
-        clients: Array.isArray(dbClients)
-          ? dbClients.map(mapClientFromDb)
-          : prev.clients,
-        appointments: Array.isArray(dbAppts)
-          ? dbAppts.map(mapApptFromDb)
-          : prev.appointments,
-        fiados: Array.isArray(dbFiados)
-          ? dbFiados.map(mapFiadoFromDb)
-          : prev.fiados,
+        clients: dbClients ? dbClients.map(mapClientFromDb) : prev.clients,
+        appointments: dbAppts ? dbAppts.map(mapApptFromDb) : prev.appointments,
+        fiados: dbFiados ? dbFiados.map(mapFiadoFromDb) : prev.fiados,
       }));
-      setCloudStatus("Nube actualizada");
+
+      setCloudStatus(hadError ? `Local (${hadError})` : "Nube actualizada");
     } catch (err) {
       setCloudStatus(`Local (${err.message})`);
     }
