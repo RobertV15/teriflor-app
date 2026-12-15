@@ -6,6 +6,7 @@ const DEFAULT_PIN = "1234";
 const SESSION_DURATION_MS = 15 * 60 * 1000;
 const CUT_TTL_MS = 24 * 60 * 60 * 1000;
 const TARGET_RIGHT_TURNS_DEG = 3 * 360;
+const CLOUD_POLL_INTERVAL_MS = 25000;
 
 const SUPABASE_URL =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPABASE_URL) ||
@@ -203,6 +204,67 @@ const mapFiadoFromDb = (row) => ({
   status: row.status || "pendiente",
   movements: Array.isArray(row.movements) ? row.movements : [],
 });
+
+const mapCatalogToDb = (item, category) => ({
+  id: String(item.id),
+  category,
+  name: String(item.name || item.title || "").trim(),
+  price_usd: Number(item.priceUSD || 0),
+  stock: item.stock !== undefined ? Number(item.stock || 0) : null,
+  duration_min:
+    item.durationMin !== undefined ? Number(item.durationMin || 30) : null,
+  description: String(item.desc || item.badge || item.modelStyle || "").trim(),
+  img_url: String(item.img || "").trim(),
+  meta: {
+    serviceId: item.serviceId || "",
+    modelStyle: item.modelStyle || "",
+    badge: item.badge || "",
+    createdAt: item.createdAt || null,
+  },
+  updated_at: new Date().toISOString(),
+});
+
+const mapCatalogFromDb = (row) => {
+  const meta = row.meta && typeof row.meta === "object" ? row.meta : {};
+  const category = row.category || "service";
+  if (category === "service") {
+    return {
+      id: row.id,
+      name: row.name || "",
+      priceUSD: Number(row.price_usd || 0),
+      durationMin: Number(row.duration_min || 30),
+      desc: row.description || "",
+      img: row.img_url || "",
+    };
+  }
+  if (category === "featured_cut") {
+    return {
+      id: row.id,
+      name: row.name || "",
+      serviceId: meta.serviceId || "",
+      img: row.img_url || "",
+    };
+  }
+  if (category === "daily_cut") {
+    return {
+      id: row.id,
+      title: row.name || "",
+      badge: meta.badge || row.description || "¡HASTA EL MOMENTO! 🎄✨",
+      modelStyle: meta.modelStyle || row.name || "",
+      serviceId: meta.serviceId || "",
+      img: row.img_url || "",
+      createdAt: Number(meta.createdAt || Date.now()),
+    };
+  }
+  return {
+    id: row.id,
+    name: row.name || "",
+    priceUSD: Number(row.price_usd || 0),
+    stock: Number(row.stock ?? 5),
+    img: row.img_url || "",
+    desc: row.description || "",
+  };
+};
 
 const INITIAL_SERVICES = [
   {
@@ -579,6 +641,68 @@ function readImageFileAsDataUrl(file, maxWidth = 900, quality = 0.72) {
   });
 }
 
+async function uploadImageToSupabaseStorage(dataUrlOrFile, folder = "catalog") {
+  if (!cloudEnabled) {
+    if (typeof dataUrlOrFile === "string") return dataUrlOrFile;
+    return await readImageFileAsDataUrl(dataUrlOrFile);
+  }
+
+  let blob = null;
+  let ext = "jpg";
+
+  if (typeof dataUrlOrFile === "string") {
+    if (!dataUrlOrFile) return "";
+    if (dataUrlOrFile.startsWith("http")) return dataUrlOrFile;
+    const match = dataUrlOrFile.match(
+      /^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/
+    );
+    if (!match) return dataUrlOrFile;
+    ext = match[1] === "jpeg" ? "jpg" : match[1];
+    const byteChars = atob(match[2]);
+    const byteNums = new Array(byteChars.length);
+    for (let i = 0; i < byteChars.length; i += 1) {
+      byteNums[i] = byteChars.charCodeAt(i);
+    }
+    blob = new Blob([new Uint8Array(byteNums)], { type: `image/${match[1]}` });
+  } else if (dataUrlOrFile) {
+    const compressed = await readImageFileAsDataUrl(dataUrlOrFile, 750, 0.72);
+    return await uploadImageToSupabaseStorage(compressed, folder);
+  }
+
+  if (!blob) return "";
+
+  const base = SUPABASE_URL.trim().replace(/\/+$/, "");
+  const apiKey = SUPABASE_ANON_KEY.trim();
+  const filePath = `${folder}/${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 7)}.${ext}`;
+
+  const headers = {
+    apikey: apiKey,
+    "Content-Type": blob.type || "image/jpeg",
+    "x-upsert": "true",
+  };
+  if (apiKey.startsWith("eyJ")) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  const res = await fetch(
+    `${base}/storage/v1/object/teriflor-media/${filePath}`,
+    {
+      method: "POST",
+      headers,
+      body: blob,
+    }
+  );
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Storage ${res.status}: ${errText}`);
+  }
+
+  return `${base}/storage/v1/object/public/teriflor-media/${filePath}`;
+}
+
 function SantaHat({ className = "w-5 h-4" }) {
   return (
     <svg
@@ -674,6 +798,10 @@ export default function App() {
           Array.isArray(parsed.featuredCuts) && parsed.featuredCuts.length > 0
             ? parsed.featuredCuts
             : INITIAL_FEATURED_CUTS,
+        products:
+          Array.isArray(parsed.products) && parsed.products.length > 0
+            ? parsed.products
+            : INITIAL_PRODUCTS,
         storeBank: { ...defaultState.storeBank, ...(parsed.storeBank || {}) },
         devBank: { ...defaultState.devBank, ...(parsed.devBank || {}) },
         scheduleConfig: {
@@ -713,6 +841,79 @@ export default function App() {
         ],
       });
       setCloudStatus("Sincronizado con nube");
+    } catch {}
+  }, []);
+
+  const syncStoreSettingsToCloud = useCallback(
+    async (overrides = {}) => {
+      if (!cloudEnabled) return;
+      try {
+        await sbRequest("teriflor_config", {
+          method: "POST",
+          body: [
+            {
+              id: "main",
+              palette_id: overrides.paletteId || state.paletteId || "navidad",
+              snow_enabled:
+                typeof overrides.snowEnabled === "boolean"
+                  ? overrides.snowEnabled
+                  : Boolean(state.snowEnabled),
+              bcv_rate: Number(overrides.bcvRate ?? state.bcvRate ?? 50),
+              whatsapp: String(
+                overrides.barberWhatsapp ?? state.barberWhatsapp ?? ""
+              ),
+              store_bank: overrides.storeBank || state.storeBank || {},
+              commission_rate: Number(
+                overrides.commissionRatePercent ?? state.commissionRatePercent ?? 1
+              ),
+              logo_url:
+                overrides.companyLogo !== undefined
+                  ? overrides.companyLogo
+                  : state.companyLogo || "",
+              bg_url:
+                overrides.bgImage !== undefined
+                  ? overrides.bgImage
+                  : state.bgImage || "",
+              updated_at: new Date().toISOString(),
+            },
+          ],
+        });
+        setCloudStatus("Sincronizado con nube");
+      } catch (err) {
+        setCloudStatus(`Local (${err.message})`);
+      }
+    },
+    [
+      state.paletteId,
+      state.snowEnabled,
+      state.bcvRate,
+      state.barberWhatsapp,
+      state.storeBank,
+      state.commissionRatePercent,
+      state.companyLogo,
+      state.bgImage,
+    ]
+  );
+
+  const syncCatalogItemToCloud = useCallback(async (item, category) => {
+    if (!cloudEnabled || !item?.id) return;
+    try {
+      await sbRequest("teriflor_catalog", {
+        method: "POST",
+        body: [mapCatalogToDb(item, category)],
+      });
+      setCloudStatus("Sincronizado con nube");
+    } catch (err) {
+      setCloudStatus(`Local (${err.message})`);
+    }
+  }, []);
+
+  const deleteCatalogItemFromCloud = useCallback(async (id) => {
+    if (!cloudEnabled || !id) return;
+    try {
+      await sbRequest(`teriflor_catalog?id=eq.${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
     } catch {}
   }, []);
 
@@ -759,12 +960,14 @@ export default function App() {
     if (!cloudEnabled) return;
     let hadError = null;
     try {
-      const [clientsRes, apptsRes, fiadosRes, cfgRes] = await Promise.allSettled([
-        sbRequest("teriflor_clients?select=*"),
-        sbRequest("teriflor_appointments?select=*"),
-        sbRequest("teriflor_fiados?select=*"),
-        sbRequest("teriflor_config?id=eq.main&select=*"),
-      ]);
+      const [clientsRes, apptsRes, fiadosRes, cfgRes, catRes] =
+        await Promise.allSettled([
+          sbRequest("teriflor_clients?select=*"),
+          sbRequest("teriflor_appointments?select=*"),
+          sbRequest("teriflor_fiados?select=*"),
+          sbRequest("teriflor_config?id=eq.main&select=*"),
+          sbRequest("teriflor_catalog?select=*"),
+        ]);
 
       const dbClients =
         clientsRes.status === "fulfilled" && Array.isArray(clientsRes.value)
@@ -782,6 +985,10 @@ export default function App() {
         cfgRes.status === "fulfilled" && Array.isArray(cfgRes.value)
           ? cfgRes.value
           : null;
+      const catRows =
+        catRes.status === "fulfilled" && Array.isArray(catRes.value)
+          ? catRes.value
+          : null;
 
       if (!dbClients && clientsRes.status === "rejected") {
         hadError = clientsRes.reason?.message || "Error al leer clientes";
@@ -793,12 +1000,49 @@ export default function App() {
 
       let remotePalette = null;
       let remoteSnow = null;
+      let remoteBcv = null;
+      let remoteWhatsapp = null;
+      let remoteStoreBank = null;
+      let remoteLogo = null;
+      let remoteBg = null;
+
       if (cfgRows && cfgRows[0]) {
-        if (cfgRows[0].palette_id && COLOR_PALETTES[cfgRows[0].palette_id]) {
-          remotePalette = cfgRows[0].palette_id;
+        const cfg = cfgRows[0];
+        if (cfg.palette_id && COLOR_PALETTES[cfg.palette_id]) {
+          remotePalette = cfg.palette_id;
         }
-        if (typeof cfgRows[0].snow_enabled === "boolean") {
-          remoteSnow = cfgRows[0].snow_enabled;
+        if (typeof cfg.snow_enabled === "boolean") {
+          remoteSnow = cfg.snow_enabled;
+        }
+        if (Number(cfg.bcv_rate) > 0) {
+          remoteBcv = Number(cfg.bcv_rate);
+        }
+        if (typeof cfg.whatsapp === "string" && cfg.whatsapp.trim()) {
+          remoteWhatsapp = cfg.whatsapp.trim();
+        }
+        if (cfg.store_bank && typeof cfg.store_bank === "object") {
+          remoteStoreBank = cfg.store_bank;
+        }
+        if (typeof cfg.logo_url === "string" && cfg.logo_url.startsWith("http")) {
+          remoteLogo = cfg.logo_url;
+        }
+        if (typeof cfg.bg_url === "string" && cfg.bg_url.startsWith("http")) {
+          remoteBg = cfg.bg_url;
+        }
+      }
+
+      const dbServices = [];
+      const dbFeatured = [];
+      const dbDailyCuts = [];
+      const dbProducts = [];
+
+      if (catRows && catRows.length > 0) {
+        for (const row of catRows) {
+          const mapped = mapCatalogFromDb(row);
+          if (row.category === "service") dbServices.push(mapped);
+          else if (row.category === "featured_cut") dbFeatured.push(mapped);
+          else if (row.category === "daily_cut") dbDailyCuts.push(mapped);
+          else if (row.category === "product") dbProducts.push(mapped);
         }
       }
 
@@ -807,6 +1051,17 @@ export default function App() {
         paletteId: remotePalette || prev.paletteId || "navidad",
         snowEnabled:
           typeof remoteSnow === "boolean" ? remoteSnow : prev.snowEnabled,
+        bcvRate: remoteBcv ?? prev.bcvRate,
+        barberWhatsapp: remoteWhatsapp || prev.barberWhatsapp,
+        storeBank: remoteStoreBank
+          ? { ...prev.storeBank, ...remoteStoreBank }
+          : prev.storeBank,
+        companyLogo: remoteLogo ?? prev.companyLogo,
+        bgImage: remoteBg ?? prev.bgImage,
+        services: dbServices.length > 0 ? dbServices : prev.services,
+        featuredCuts: dbFeatured.length > 0 ? dbFeatured : prev.featuredCuts,
+        products: dbProducts.length > 0 ? dbProducts : prev.products,
+        dailyCuts: catRows ? dbDailyCuts : prev.dailyCuts,
         clients: dbClients ? dbClients.map(mapClientFromDb) : prev.clients,
         appointments: dbAppts ? dbAppts.map(mapApptFromDb) : prev.appointments,
         fiados: dbFiados ? dbFiados.map(mapFiadoFromDb) : prev.fiados,
@@ -820,6 +1075,19 @@ export default function App() {
 
   useEffect(() => {
     pullCloudData();
+  }, [pullCloudData]);
+
+  useEffect(() => {
+    if (!cloudEnabled) return;
+    const poll = setInterval(() => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible"
+      ) {
+        pullCloudData();
+      }
+    }, CLOUD_POLL_INTERVAL_MS);
+    return () => clearInterval(poll);
   }, [pullCloudData]);
 
   const [now, setNow] = useState(Date.now());
@@ -1018,18 +1286,21 @@ export default function App() {
           changed = true;
         }
 
+        const expiredCuts = (nextState.dailyCuts || []).filter(
+          (c) => current - Number(c.createdAt || 0) >= CUT_TTL_MS
+        );
         const activeCuts = (nextState.dailyCuts || []).filter(
           (c) => current - Number(c.createdAt || 0) < CUT_TTL_MS
         );
-        const expiredCount = (nextState.dailyCuts || []).length - activeCuts.length;
-        if (expiredCount > 0) {
+        if (expiredCuts.length > 0) {
+          expiredCuts.forEach((ex) => deleteCatalogItemFromCloud(ex.id));
           nextState = {
             ...nextState,
             dailyCuts: activeCuts,
             activityHistory: appendLog(
               nextState,
               "Destacados 24h",
-              `Se restablecieron ${expiredCount} foto(s) del día al cumplirse 24 horas`
+              `Se restablecieron ${expiredCuts.length} foto(s) del día al cumplirse 24 horas`
             ),
           };
           changed = true;
@@ -1040,7 +1311,7 @@ export default function App() {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, []);
+  }, [deleteCatalogItemFromCloud]);
 
   useEffect(() => {
     if (state.clientSession) return;
@@ -1328,11 +1599,13 @@ export default function App() {
     if (!(mode === "admin" && adminUnlocked)) return;
     const parsed = parseFloat(nextPriceRaw);
     if (isNaN(parsed) || parsed < 0) return;
+    const target = state.services.find((s) => s.id === serviceId);
+    const updatedItem = target ? { ...target, priceUSD: parsed } : null;
+
     setState((prev) => {
       const updated = prev.services.map((s) =>
         s.id === serviceId ? { ...s, priceUSD: parsed } : s
       );
-      const target = prev.services.find((s) => s.id === serviceId);
       return {
         ...prev,
         services: updated,
@@ -1343,54 +1616,80 @@ export default function App() {
         ),
       };
     });
+
+    if (updatedItem) {
+      syncCatalogItemToCloud(updatedItem, "service");
+    }
   };
 
   const handleUpdateServicePhoto = async (serviceId, file) => {
     if (!(mode === "admin" && adminUnlocked) || !file) return;
-    const dataUrl = await readImageFileAsDataUrl(file, 750, 0.72);
+    const imgUrl = await uploadImageToSupabaseStorage(file, "services");
+    const target = state.services.find((s) => s.id === serviceId);
+    const updatedItem = target ? { ...target, img: imgUrl } : null;
+
     setState((prev) => {
       const updated = prev.services.map((s) =>
-        s.id === serviceId ? { ...s, img: dataUrl } : s
+        s.id === serviceId ? { ...s, img: imgUrl } : s
       );
-      const target = prev.services.find((s) => s.id === serviceId);
       return {
         ...prev,
         services: updated,
         activityHistory: appendLog(
           prev,
           "Arreglos",
-          `Foto actualizada desde galería para ${target?.name || serviceId}`
+          `Foto actualizada en nube para ${target?.name || serviceId}`
         ),
       };
     });
+
+    if (updatedItem) {
+      syncCatalogItemToCloud(updatedItem, "service");
+    }
   };
 
   const handleUpdateFeaturedCutPhoto = async (cutId, file) => {
     if (!(mode === "admin" && adminUnlocked) || !file) return;
-    const dataUrl = await readImageFileAsDataUrl(file, 750, 0.72);
+    const imgUrl = await uploadImageToSupabaseStorage(file, "styles");
+    const list = state.featuredCuts || INITIAL_FEATURED_CUTS;
+    const target = list.find((fc) => fc.id === cutId);
+    const updatedItem = target ? { ...target, img: imgUrl } : null;
+
     setState((prev) => ({
       ...prev,
       featuredCuts: (prev.featuredCuts || INITIAL_FEATURED_CUTS).map((fc) =>
-        fc.id === cutId ? { ...fc, img: dataUrl } : fc
+        fc.id === cutId ? { ...fc, img: imgUrl } : fc
       ),
       activityHistory: appendLog(
         prev,
         "Estilos",
-        `Foto actualizada desde galería en tarjeta vertical (${cutId})`
+        `Foto actualizada en nube en tarjeta vertical (${cutId})`
       ),
     }));
+
+    if (updatedItem) {
+      syncCatalogItemToCloud(updatedItem, "featured_cut");
+    }
   };
 
   const handleUpdateFeaturedCutName = (cutId, nextName) => {
     if (!(mode === "admin" && adminUnlocked)) return;
     const clean = String(nextName || "").trim();
     if (!clean) return;
+    const list = state.featuredCuts || INITIAL_FEATURED_CUTS;
+    const target = list.find((fc) => fc.id === cutId);
+    const updatedItem = target ? { ...target, name: clean } : null;
+
     setState((prev) => ({
       ...prev,
       featuredCuts: (prev.featuredCuts || INITIAL_FEATURED_CUTS).map((fc) =>
         fc.id === cutId ? { ...fc, name: clean } : fc
       ),
     }));
+
+    if (updatedItem) {
+      syncCatalogItemToCloud(updatedItem, "featured_cut");
+    }
   };
 
   const upsertClientRecord = (list, { cedula, name, phone, email }) => {
@@ -2330,6 +2629,7 @@ export default function App() {
             `Tasa BCV actualizada desde fuente oficial: Bs. ${rate.toFixed(2)}`
           ),
         }));
+        syncStoreSettingsToCloud({ bcvRate: rate });
         setBcvSyncMsg(`Actualizada a Bs. ${rate.toFixed(2)} (${stamp}).`);
         return;
       }
@@ -2348,6 +2648,7 @@ export default function App() {
             `Tasa BCV guardada manualmente: Bs. ${manualVal.toFixed(2)}`
           ),
         }));
+        syncStoreSettingsToCloud({ bcvRate: manualVal });
         setBcvSyncMsg(
           "No hubo conexión directa con la API externa; se guardó tu tasa manual."
         );
@@ -2366,16 +2667,26 @@ export default function App() {
         const text = String(reader.result || "");
         if (file.name.toLowerCase().endsWith(".json")) {
           const parsed = JSON.parse(text);
+          const nextServices = Array.isArray(parsed.services)
+            ? parsed.services
+            : state.services;
+          const nextProducts = Array.isArray(parsed.products)
+            ? parsed.products
+            : state.products;
+          const nextFeatured = Array.isArray(parsed.featuredCuts)
+            ? parsed.featuredCuts
+            : state.featuredCuts;
+          const nextDaily = Array.isArray(parsed.dailyCuts)
+            ? parsed.dailyCuts
+            : state.dailyCuts;
+
           setState((prev) => {
             const merged = {
               ...prev,
               ...parsed,
-              services: Array.isArray(parsed.services)
-                ? parsed.services
-                : prev.services,
-              products: Array.isArray(parsed.products)
-                ? parsed.products
-                : prev.products,
+              services: nextServices,
+              products: nextProducts,
+              featuredCuts: nextFeatured,
               appointments: Array.isArray(parsed.appointments)
                 ? parsed.appointments
                 : prev.appointments,
@@ -2383,9 +2694,7 @@ export default function App() {
               clients: Array.isArray(parsed.clients)
                 ? parsed.clients
                 : prev.clients,
-              dailyCuts: Array.isArray(parsed.dailyCuts)
-                ? parsed.dailyCuts
-                : prev.dailyCuts,
+              dailyCuts: nextDaily,
             };
             return {
               ...merged,
@@ -2396,6 +2705,13 @@ export default function App() {
               ),
             };
           });
+
+          nextServices.forEach((s) => syncCatalogItemToCloud(s, "service"));
+          nextProducts.forEach((p) => syncCatalogItemToCloud(p, "product"));
+          nextFeatured.forEach((f) =>
+            syncCatalogItemToCloud(f, "featured_cut")
+          );
+          nextDaily.forEach((d) => syncCatalogItemToCloud(d, "daily_cut"));
           setImportStatus(`Importado correctamente: ${file.name}`);
         } else {
           const lines = text
@@ -2434,6 +2750,7 @@ export default function App() {
                 ),
               };
             });
+            added.forEach((p) => syncCatalogItemToCloud(p, "product"));
             setImportStatus(
               `Se importaron ${added.length} productos desde ${file.name}.`
             );
@@ -4262,12 +4579,11 @@ export default function App() {
                           onChange={async (e) => {
                             const file = e.target.files?.[0];
                             if (!file) return;
-                            const dataUrl = await readImageFileAsDataUrl(
+                            const imgUrl = await uploadImageToSupabaseStorage(
                               file,
-                              750,
-                              0.72
+                              "daily"
                             );
-                            setCutForm((prev) => ({ ...prev, img: dataUrl }));
+                            setCutForm((prev) => ({ ...prev, img: imgUrl }));
                           }}
                         />
                       </label>
@@ -4298,6 +4614,7 @@ export default function App() {
                               `Publicado arreglo del día "${item.title}" (${item.badge}) por 24h`
                             ),
                           }));
+                          syncCatalogItemToCloud(item, "daily_cut");
                           setCutForm((prev) => ({ ...prev, title: "", img: "" }));
                         }}
                         className={`px-4 py-2 rounded-full font-bold ${palette.primaryBtn}`}
@@ -4306,7 +4623,13 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          const existingIds = (state.dailyCuts || []).map(
+                            (c) => c.id
+                          );
+                          existingIds.forEach((id) =>
+                            deleteCatalogItemFromCloud(id)
+                          );
                           setState((prev) => ({
                             ...prev,
                             dailyCuts: [],
@@ -4315,8 +4638,8 @@ export default function App() {
                               "Catálogo",
                               "Fotos del día restablecidas manualmente"
                             ),
-                          }))
-                        }
+                          }));
+                        }}
                         className={`px-4 py-2 rounded-full font-semibold ${palette.secondaryPillBtn}`}
                       >
                         Limpiar / Restablecer
@@ -4373,12 +4696,11 @@ export default function App() {
                           onChange={async (e) => {
                             const file = e.target.files?.[0];
                             if (!file) return;
-                            const dataUrl = await readImageFileAsDataUrl(
+                            const imgUrl = await uploadImageToSupabaseStorage(
                               file,
-                              750,
-                              0.72
+                              "products"
                             );
-                            setNewProduct((prev) => ({ ...prev, img: dataUrl }));
+                            setNewProduct((prev) => ({ ...prev, img: imgUrl }));
                           }}
                         />
                       </label>
@@ -4415,6 +4737,7 @@ export default function App() {
                             `Detalle agregado: ${prod.name} ($${prod.priceUSD})`
                           ),
                         }));
+                        syncCatalogItemToCloud(prod, "product");
                         setNewProduct({
                           name: "",
                           priceUSD: "",
@@ -4652,20 +4975,20 @@ export default function App() {
                             onChange={async (e) => {
                               const file = e.target.files?.[0];
                               if (!file) return;
-                              const dataUrl = await readImageFileAsDataUrl(
+                              const logoUrl = await uploadImageToSupabaseStorage(
                                 file,
-                                360,
-                                0.78
+                                "branding"
                               );
                               setState((prev) => ({
                                 ...prev,
-                                companyLogo: dataUrl,
+                                companyLogo: logoUrl,
                                 activityHistory: appendLog(
                                   prev,
                                   "Configuración",
-                                  "Logo de Teriflor actualizado desde galería"
+                                  "Logo de Teriflor actualizado en nube"
                                 ),
                               }));
+                              syncStoreSettingsToCloud({ companyLogo: logoUrl });
                               setConfigMsg(
                                 "Logo de Teriflor guardado para el círculo al lado del nombre."
                               );
@@ -4675,7 +4998,7 @@ export default function App() {
                         {state.companyLogo && (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
                               setState((prev) => ({
                                 ...prev,
                                 companyLogo: "",
@@ -4684,8 +5007,9 @@ export default function App() {
                                   "Configuración",
                                   "Logo de Teriflor restablecido a inicial"
                                 ),
-                              }))
-                            }
+                              }));
+                              syncStoreSettingsToCloud({ companyLogo: "" });
+                            }}
                             className="px-3 py-1.5 rounded-full bg-white/10 text-zinc-300"
                           >
                             Quitar
@@ -4708,20 +5032,20 @@ export default function App() {
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (!file) return;
-                          const dataUrl = await readImageFileAsDataUrl(
+                          const bgUrl = await uploadImageToSupabaseStorage(
                             file,
-                            1100,
-                            0.72
+                            "branding"
                           );
                           setState((prev) => ({
                             ...prev,
-                            bgImage: dataUrl,
+                            bgImage: bgUrl,
                             activityHistory: appendLog(
                               prev,
                               "Configuración",
-                              "Fondo de pantalla actualizado desde galería"
+                              "Fondo de pantalla actualizado en nube"
                             ),
                           }));
+                          syncStoreSettingsToCloud({ bgImage: bgUrl });
                           setConfigMsg("Fondo de pantalla actualizado.");
                         }}
                       />
@@ -4829,6 +5153,12 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         const pct = parseFloat(ratePercentInput);
+                        const nextPct =
+                          !isNaN(pct) && pct >= 0
+                            ? pct
+                            : state.commissionRatePercent;
+                        const nextWa =
+                          whatsappInput.trim() || state.barberWhatsapp;
                         const validPin =
                           newPinInput.trim().length === 4
                             ? newPinInput.trim()
@@ -4836,12 +5166,8 @@ export default function App() {
                         setState((prev) => ({
                           ...prev,
                           storeBank: storeBankForm,
-                          barberWhatsapp:
-                            whatsappInput.trim() || prev.barberWhatsapp,
-                          commissionRatePercent:
-                            !isNaN(pct) && pct >= 0
-                              ? pct
-                              : prev.commissionRatePercent,
+                          barberWhatsapp: nextWa,
+                          commissionRatePercent: nextPct,
                           adminPin: validPin,
                           activityHistory: appendLog(
                             prev,
@@ -4849,6 +5175,11 @@ export default function App() {
                             "Datos bancarios de Teriflor, WhatsApp y ajustes guardados"
                           ),
                         }));
+                        syncStoreSettingsToCloud({
+                          storeBank: storeBankForm,
+                          barberWhatsapp: nextWa,
+                          commissionRatePercent: nextPct,
+                        });
                         setNewPinInput("");
                         setConfigMsg("Configuración guardada correctamente.");
                       }}
