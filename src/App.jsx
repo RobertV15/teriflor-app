@@ -501,6 +501,135 @@ function readImageFileAsDataUrl(file, maxWidth = 900, quality = 0.72) {
   });
 }
 
+function parseCatalogPageText(rawText, pageNum, fallbackTitle, fallbackPriceUSD) {
+  const lines = String(rawText || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let detectedPrice = fallbackPriceUSD;
+  for (const line of lines) {
+    const match = line.match(/(?:\$|USD\s*)(\d+(?:[.,]\d{1,2})?)/i);
+    if (match) {
+      const val = parseFloat(match[1].replace(",", "."));
+      if (!isNaN(val) && val > 0) {
+        detectedPrice = val;
+        break;
+      }
+    }
+  }
+
+  const candidateLines = lines.filter(
+    (l) =>
+      !/^(?:p[aá]gina|page)\s*\d+/i.test(l) &&
+      !/^\$?\d+(?:[.,]\d{1,2})?\s*(?:usd)?$/i.test(l)
+  );
+
+  const title =
+    (candidateLines[0] || fallbackTitle || `Arreglo Floral Pág. ${pageNum}`).slice(
+      0,
+      70
+    );
+  const desc =
+    candidateLines.slice(1, 4).join(" • ").slice(0, 150) ||
+    `Importado desde catálogo PDF (página ${pageNum})`;
+
+  return { title, priceUSD: detectedPrice, desc };
+}
+
+async function extractPdfCatalogItems(
+  file,
+  defaultPriceUSD,
+  maxPages = 24,
+  onProgress
+) {
+  let pdfjsLib;
+  try {
+    pdfjsLib = await import("pdfjs-dist");
+  } catch {
+    throw new Error(
+      "Falta instalar 'pdfjs-dist' en el proyecto (ejecuta: npm install pdfjs-dist) o importa en formato JSON/CSV."
+    );
+  }
+
+  if (
+    pdfjsLib?.GlobalWorkerOptions &&
+    !pdfjsLib.GlobalWorkerOptions.workerSrc
+  ) {
+    try {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
+        "pdfjs-dist/build/pdf.worker.min.mjs",
+        import.meta.url
+      ).toString();
+    } catch {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+    }
+  }
+
+  const arrayBuffer = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+  const pdfDoc = await loadingTask.promise;
+  const totalPages = Math.min(pdfDoc.numPages || 0, maxPages);
+
+  if (!totalPages) {
+    throw new Error("El PDF no contiene páginas legibles.");
+  }
+
+  const baseName = file.name.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim();
+  const items = [];
+
+  for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
+    if (typeof onProgress === "function") {
+      onProgress(pageNum, totalPages);
+    }
+
+    const page = await pdfDoc.getPage(pageNum);
+    const textContent = await page.getTextContent();
+    const pageText = (textContent?.items || [])
+      .map((it) => (typeof it?.str === "string" ? it.str : ""))
+      .join(" ");
+
+    const viewport = page.getViewport({ scale: 1.15 });
+    const targetWidth = 680;
+    const scaleRatio =
+      viewport.width > targetWidth ? targetWidth / viewport.width : 1;
+    const scaledViewport = page.getViewport({
+      scale: 1.15 * scaleRatio,
+    });
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(scaledViewport.width));
+    canvas.height = Math.max(1, Math.round(scaledViewport.height));
+    const ctx = canvas.getContext("2d");
+
+    await page.render({
+      canvasContext: ctx,
+      viewport: scaledViewport,
+    }).promise;
+
+    const imgData = canvas.toDataURL("image/jpeg", 0.68);
+    const fallbackTitle = baseName
+      ? `${baseName} — Página ${pageNum}`
+      : `Arreglo PDF ${pageNum}`;
+    const parsed = parseCatalogPageText(
+      pageText,
+      pageNum,
+      fallbackTitle,
+      defaultPriceUSD
+    );
+
+    items.push({
+      pageNum,
+      title: parsed.title,
+      priceUSD: parsed.priceUSD,
+      desc: parsed.desc,
+      img: imgData,
+    });
+  }
+
+  return { items, totalPagesInDoc: pdfDoc.numPages || totalPages };
+}
+
 function SantaHat({ className = "w-5 h-4" }) {
   return (
     <svg
@@ -808,6 +937,9 @@ export default function App() {
   const [newPinInput, setNewPinInput] = useState("");
   const [configMsg, setConfigMsg] = useState("");
   const [importStatus, setImportStatus] = useState("");
+  const [pdfTargetSection, setPdfTargetSection] = useState("auto");
+  const [pdfDefaultPriceUSD, setPdfDefaultPriceUSD] = useState("18");
+  const [pdfImporting, setPdfImporting] = useState(false);
   const [historyFilter, setHistoryFilter] = useState("");
 
   useEffect(() => {
@@ -2184,6 +2316,131 @@ export default function App() {
       } else {
         setBcvSyncMsg("Ingresa un número válido para actualizar la tasa.");
       }
+    }
+  };
+
+  const applyImportedCatalogItems = useCallback(
+    (items, targetSection, sourceLabel) => {
+      const addedServices = [];
+      const addedFeaturedCuts = [];
+      const addedProducts = [];
+      const stamp = Date.now();
+
+      items.forEach((item, idx) => {
+        const dest =
+          targetSection === "auto"
+            ? idx % 3 === 0
+              ? "services"
+              : idx % 3 === 1
+              ? "cuts"
+              : "products"
+            : targetSection;
+
+        if (dest === "cuts") {
+          addedFeaturedCuts.push({
+            id: `tfc_imp_${stamp}_${idx}`,
+            name: item.title,
+            serviceId: INITIAL_SERVICES[0].id,
+            img: item.img || INITIAL_FEATURED_CUTS[0].img,
+          });
+        } else if (dest === "products") {
+          addedProducts.push({
+            id: `tp_imp_${stamp}_${idx}`,
+            name: item.title,
+            priceUSD: item.priceUSD,
+            stock: 10,
+            img: item.img || INITIAL_PRODUCTS[0].img,
+            desc: item.desc || `Importado desde ${sourceLabel}`,
+          });
+        } else {
+          addedServices.push({
+            id: `ts_imp_${stamp}_${idx}`,
+            name: item.title,
+            priceUSD: item.priceUSD,
+            durationMin: 30,
+            desc: item.desc || `Importado desde ${sourceLabel}`,
+            img: item.img || INITIAL_SERVICES[0].img,
+          });
+        }
+      });
+
+      setState((prev) => ({
+        ...prev,
+        services:
+          addedServices.length > 0
+            ? [...addedServices, ...(prev.services || INITIAL_SERVICES)]
+            : prev.services,
+        featuredCuts:
+          addedFeaturedCuts.length > 0
+            ? [
+                ...addedFeaturedCuts,
+                ...(prev.featuredCuts || INITIAL_FEATURED_CUTS),
+              ]
+            : prev.featuredCuts,
+        products:
+          addedProducts.length > 0
+            ? [...addedProducts, ...(prev.products || INITIAL_PRODUCTS)]
+            : prev.products,
+        activityHistory: appendLog(
+          prev,
+          "Importar PDF",
+          `Catálogo ${sourceLabel}: +${addedServices.length} arreglo(s), +${addedFeaturedCuts.length} estilo(s), +${addedProducts.length} detalle(s)`
+        ),
+      }));
+
+      return {
+        servicesCount: addedServices.length,
+        cutsCount: addedFeaturedCuts.length,
+        productsCount: addedProducts.length,
+      };
+    },
+    []
+  );
+
+  const handleImportPdfCatalog = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const parsedPrice = parseFloat(pdfDefaultPriceUSD);
+    const defaultPrice =
+      !isNaN(parsedPrice) && parsedPrice > 0 ? parsedPrice : 18;
+
+    setPdfImporting(true);
+    setImportStatus(`Leyendo PDF "${file.name}"...`);
+
+    try {
+      const { items, totalPagesInDoc } = await extractPdfCatalogItems(
+        file,
+        defaultPrice,
+        24,
+        (pageNum, totalPages) => {
+          setImportStatus(
+            `Procesando página ${pageNum} de ${totalPages} de "${file.name}"...`
+          );
+        }
+      );
+
+      const summary = applyImportedCatalogItems(
+        items,
+        pdfTargetSection,
+        file.name
+      );
+
+      const extraNote =
+        totalPagesInDoc > items.length
+          ? ` (se importaron las primeras ${items.length} de ${totalPagesInDoc} páginas)`
+          : "";
+
+      setImportStatus(
+        `Catálogo PDF importado${extraNote}: ${summary.servicesCount} en Arreglos, ${summary.cutsCount} en Estilos y ${summary.productsCount} en Detalles.`
+      );
+    } catch (err) {
+      setImportStatus(
+        err?.message || "No se pudo importar el catálogo en PDF."
+      );
+    } finally {
+      setPdfImporting(false);
+      e.target.value = "";
     }
   };
 
@@ -4231,22 +4488,88 @@ export default function App() {
               )}
 
               {adminTab === "importar" && (
-                <div className={`${panelCard} p-5 space-y-3 text-xs`}>
-                  <p className="font-bold text-sm">
-                    Importar Archivos (JSON o CSV)
-                  </p>
-                  <p className="text-zinc-300">
-                    Carga un `.json` de respaldo o un `.csv` con columnas
-                    `nombre,precioUSD,stock,descripcion`.
-                  </p>
-                  <input
-                    type="file"
-                    accept=".json,.csv,application/json,text/csv"
-                    onChange={handleImportFile}
-                    className={`block w-full text-xs text-zinc-200 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold ${palette.primaryBtn}`}
-                  />
+                <div className="space-y-4 text-xs">
+                  <div className={`${panelCard} p-5 space-y-3`}>
+                    <p className="font-bold text-sm text-white">
+                      Importar Catálogo de Flores en PDF (Distribución Automática)
+                    </p>
+                    <p className="text-zinc-300 leading-relaxed">
+                      Sube un PDF con tus flores o arreglos. Se renderiza cada
+                      página, se lee el texto para detectar precios o títulos y se
+                      agregan automáticamente en las secciones de Teriflor.
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-zinc-300 block mb-1">
+                          Destino de los elementos
+                        </label>
+                        <select
+                          value={pdfTargetSection}
+                          onChange={(e) => setPdfTargetSection(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-2xl bg-black/50 border border-white/20 text-white"
+                        >
+                          <option value="auto">
+                            Automático (Arreglos, Estilos y Detalles)
+                          </option>
+                          <option value="services">
+                            Todo a Arreglos principales
+                          </option>
+                          <option value="cuts">
+                            Todo a Estilos / Promociones
+                          </option>
+                          <option value="products">
+                            Todo a Detalles / Productos
+                          </option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-zinc-300 block mb-1">
+                          Precio base USD (si la página no muestra precio)
+                        </label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0.5"
+                          value={pdfDefaultPriceUSD}
+                          onChange={(e) =>
+                            setPdfDefaultPriceUSD(e.target.value)
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-2xl bg-black/50 border border-white/20 text-white"
+                        />
+                      </div>
+                    </div>
+
+                    <input
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      disabled={pdfImporting}
+                      onChange={handleImportPdfCatalog}
+                      className={`block w-full text-xs text-zinc-200 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold ${palette.primaryBtn}`}
+                    />
+                  </div>
+
+                  <div className={`${panelCard} p-5 space-y-3`}>
+                    <p className="font-bold text-sm">
+                      Importar Respaldo o Lista (JSON o CSV)
+                    </p>
+                    <p className="text-zinc-300">
+                      Carga un `.json` de respaldo o un `.csv` con columnas
+                      `nombre,precioUSD,stock,descripcion`.
+                    </p>
+                    <input
+                      type="file"
+                      accept=".json,.csv,application/json,text/csv"
+                      onChange={handleImportFile}
+                      className={`block w-full text-xs text-zinc-200 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold ${palette.secondaryPillBtn}`}
+                    />
+                  </div>
+
                   {importStatus && (
-                    <p className="text-emerald-300 font-medium">{importStatus}</p>
+                    <div className={`${subCard} p-3.5 text-emerald-300 font-medium`}>
+                      {importStatus}
+                    </div>
                   )}
                 </div>
               )}
