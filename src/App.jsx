@@ -7,47 +7,30 @@ const SESSION_DURATION_MS = 15 * 60 * 1000;
 const CUT_TTL_MS = 24 * 60 * 60 * 1000;
 const TARGET_RIGHT_TURNS_DEG = 3 * 360;
 
-const SUPABASE_URL =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPABASE_URL) ||
-  "";
-const SUPABASE_ANON_KEY =
-  (typeof import.meta !== "undefined" &&
-    (import.meta.env?.VITE_SUPABASE_ANON_KEY ||
-      import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
-  "";
+// Modo 100% Local (sin Supabase)
+const cloudEnabled = false;
 
-const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
-
-async function sbRequest(path, { method = "GET", body, schema = "public" } = {}) {
-  if (!cloudEnabled) return null;
-  const base = SUPABASE_URL.trim().replace(/\/+$/, "");
-  const apiKey = SUPABASE_ANON_KEY.trim();
-  const cleanPath = String(path || "").replace(/^\/+/, "");
-
-  const headers = {
-    apikey: apiKey,
-    "Content-Type": "application/json",
-    "Accept-Profile": schema,
-    "Content-Profile": schema,
-  };
-  if (method !== "GET" && method !== "HEAD") {
-    headers.Prefer = "resolution=merge-duplicates,return=representation";
+function safeGetStorage(key) {
+  if (typeof window === "undefined" || !window.localStorage) return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
   }
-  if (apiKey.startsWith("eyJ")) {
-    headers.Authorization = `Bearer ${apiKey}`;
-  }
+}
 
-  const res = await fetch(`${base}/rest/v1/${cleanPath}`, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-  });
-
-  const text = await res.text();
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+function safeSetStorage(key, value) {
+  if (typeof window === "undefined" || !window.localStorage) return false;
+  try {
+    if (value === null || value === undefined) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, value);
+    }
+    return true;
+  } catch {
+    return false;
   }
-  return text ? JSON.parse(text) : null;
 }
 
 const normalizeCedula = (val = "") =>
@@ -88,9 +71,9 @@ function isWebAuthnSupported() {
 }
 
 function readAdminFaceId() {
+  const raw = safeGetStorage(ADMIN_FACEID_KEY);
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(ADMIN_FACEID_KEY);
-    if (!raw) return null;
     return JSON.parse(raw);
   } catch {
     return null;
@@ -98,111 +81,8 @@ function readAdminFaceId() {
 }
 
 function writeAdminFaceId(record) {
-  try {
-    if (record) {
-      localStorage.setItem(ADMIN_FACEID_KEY, JSON.stringify(record));
-    } else {
-      localStorage.removeItem(ADMIN_FACEID_KEY);
-    }
-  } catch {}
+  safeSetStorage(ADMIN_FACEID_KEY, record ? JSON.stringify(record) : null);
 }
-
-const mapClientToDb = (c) => {
-  const cleanCedula = normalizeCedula(c.cedula || "");
-  const cleanName = String(c.name || "").trim();
-  const slugSource =
-    cleanCedula || cleanName || String(c.phone || "").trim() || "anon";
-  const id =
-    c.id ||
-    `tcli_${slugSource.toLowerCase().replace(/[^a-z0-9]+/g, "_") || "anon"}`;
-  return {
-    id,
-    cedula: cleanCedula,
-    name: cleanName,
-    phone: String(c.phone || "").trim(),
-    email: String(c.email || "").trim(),
-    total_spent_usd: Number(c.totalSpentUSD || 0),
-    visits: Array.isArray(c.visits) ? c.visits : [],
-    updated_at: new Date().toISOString(),
-  };
-};
-
-const mapClientFromDb = (row) => ({
-  id: row.id,
-  cedula: normalizeCedula(row.cedula || ""),
-  name: row.name || "",
-  phone: row.phone || "",
-  email: row.email || "",
-  totalSpentUSD: Number(row.total_spent_usd || 0),
-  visits: Array.isArray(row.visits) ? row.visits : [],
-});
-
-const mapApptToDb = (a) => ({
-  id: a.id,
-  client_name: a.clientName || "",
-  phone: a.phone || "",
-  email: a.email || "",
-  service_id: a.serviceId || "",
-  service_name: a.serviceName || "",
-  model_style: a.modelStyle || "",
-  price_usd: Number(a.priceUSD || 0),
-  date: a.date || "",
-  time: a.time || "",
-  note: a.note || "",
-  payment_channel: a.paymentChannel || "",
-  reference: a.reference || "",
-  cedula: normalizeCedula(a.cedula || ""),
-  has_receipt: Boolean(a.hasReceipt),
-  status: a.status || "por_confirmar",
-});
-
-const mapApptFromDb = (row) => ({
-  id: row.id,
-  clientName: row.client_name || "",
-  phone: row.phone || "",
-  email: row.email || "",
-  serviceId: row.service_id || "",
-  serviceName: row.service_name || "",
-  modelStyle: row.model_style || "",
-  priceUSD: Number(row.price_usd || 0),
-  date: row.date || "",
-  time: row.time || "",
-  note: row.note || "",
-  payment_channel: row.payment_channel || "",
-  paymentChannel: row.payment_channel || "",
-  reference: row.reference || "",
-  cedula: normalizeCedula(row.cedula || ""),
-  hasReceipt: Boolean(row.has_receipt),
-  status: row.status || "por_confirmar",
-});
-
-const mapFiadoToDb = (f) => ({
-  id: f.id,
-  client_name: f.clientName || "",
-  cedula: normalizeCedula(f.cedula || ""),
-  total_usd: Number(f.totalUSD ?? f.amountUSD ?? 0),
-  remaining_usd: Number(f.remainingUSD ?? f.amountUSD ?? f.totalUSD ?? 0),
-  note: f.note || "",
-  date: f.date || "",
-  paid: Boolean(f.paid),
-  paid_at: f.paidAt || "",
-  status: f.status || "pendiente",
-  movements: Array.isArray(f.movements) ? f.movements : [],
-});
-
-const mapFiadoFromDb = (row) => ({
-  id: row.id,
-  clientName: row.client_name || "",
-  cedula: normalizeCedula(row.cedula || ""),
-  totalUSD: Number(row.total_usd || 0),
-  remainingUSD: Number(row.remaining_usd || 0),
-  note: row.note || "",
-  date: row.date || "",
-  paid: Boolean(row.paid),
-  paidAt: row.paid_at || "",
-  status: row.status || "pendiente",
-  movements: Array.isArray(row.movements) ? row.movements : [],
-});
 
 const INITIAL_SERVICES = [
   {
@@ -524,7 +404,7 @@ const defaultState = {
       id: "tlog_init",
       timestamp: new Date().toLocaleString("es-VE"),
       module: "Sistema",
-      action: "Plataforma Teriflor inicializada",
+      action: "Plataforma Teriflor inicializada en modo local",
     },
   ],
 };
@@ -658,9 +538,9 @@ function SantaModal({ onClose }) {
 
 export default function App() {
   const [state, setState] = useState(() => {
+    const saved = safeGetStorage(STORAGE_KEY);
+    if (!saved) return defaultState;
     try {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (!saved) return defaultState;
       const parsed = JSON.parse(saved);
       return {
         ...defaultState,
@@ -686,9 +566,7 @@ export default function App() {
     }
   });
 
-  const [cloudStatus, setCloudStatus] = useState(
-    cloudEnabled ? "Nube lista" : "Solo local (sin Supabase)"
-  );
+  const [cloudStatus, setCloudStatus] = useState("Solo local");
   const expiredSessionRef = useRef(null);
 
   const [adminFaceId, setAdminFaceId] = useState(() => readAdminFaceId());
@@ -698,129 +576,25 @@ export default function App() {
     writeAdminFaceId(adminFaceId);
   }, [adminFaceId]);
 
-  const syncConfigToCloud = useCallback(async (nextPaletteId, nextSnow) => {
+  const syncConfigToCloud = useCallback(async () => {
     if (!cloudEnabled) return;
-    try {
-      await sbRequest("teriflor_config", {
-        method: "POST",
-        body: [
-          {
-            id: "main",
-            palette_id: nextPaletteId || "navidad",
-            snow_enabled: Boolean(nextSnow),
-            updated_at: new Date().toISOString(),
-          },
-        ],
-      });
-      setCloudStatus("Sincronizado con nube");
-    } catch {}
   }, []);
 
-  const syncClientToCloud = useCallback(async (clientObj) => {
-    if (!cloudEnabled || (!clientObj?.name && !clientObj?.cedula)) return;
-    try {
-      await sbRequest("teriflor_clients", {
-        method: "POST",
-        body: [mapClientToDb(clientObj)],
-      });
-      setCloudStatus("Sincronizado con nube");
-    } catch (err) {
-      setCloudStatus(`Local (${err.message})`);
-    }
+  const syncClientToCloud = useCallback(async () => {
+    if (!cloudEnabled) return;
   }, []);
 
-  const syncApptToCloud = useCallback(async (apptObj) => {
-    if (!cloudEnabled || !apptObj?.id) return;
-    try {
-      await sbRequest("teriflor_appointments", {
-        method: "POST",
-        body: [mapApptToDb(apptObj)],
-      });
-      setCloudStatus("Sincronizado con nube");
-    } catch (err) {
-      setCloudStatus(`Local (${err.message})`);
-    }
+  const syncApptToCloud = useCallback(async () => {
+    if (!cloudEnabled) return;
   }, []);
 
-  const syncFiadoToCloud = useCallback(async (fiadoObj) => {
-    if (!cloudEnabled || !fiadoObj?.id) return;
-    try {
-      await sbRequest("teriflor_fiados", {
-        method: "POST",
-        body: [mapFiadoToDb(fiadoObj)],
-      });
-      setCloudStatus("Sincronizado con nube");
-    } catch (err) {
-      setCloudStatus(`Local (${err.message})`);
-    }
+  const syncFiadoToCloud = useCallback(async () => {
+    if (!cloudEnabled) return;
   }, []);
 
   const pullCloudData = useCallback(async () => {
-    if (!cloudEnabled) return;
-    let hadError = null;
-    try {
-      const [clientsRes, apptsRes, fiadosRes, cfgRes] = await Promise.allSettled([
-        sbRequest("teriflor_clients?select=*"),
-        sbRequest("teriflor_appointments?select=*"),
-        sbRequest("teriflor_fiados?select=*"),
-        sbRequest("teriflor_config?id=eq.main&select=*"),
-      ]);
-
-      const dbClients =
-        clientsRes.status === "fulfilled" && Array.isArray(clientsRes.value)
-          ? clientsRes.value
-          : null;
-      const dbAppts =
-        apptsRes.status === "fulfilled" && Array.isArray(apptsRes.value)
-          ? apptsRes.value
-          : null;
-      const dbFiados =
-        fiadosRes.status === "fulfilled" && Array.isArray(fiadosRes.value)
-          ? fiadosRes.value
-          : null;
-      const cfgRows =
-        cfgRes.status === "fulfilled" && Array.isArray(cfgRes.value)
-          ? cfgRes.value
-          : null;
-
-      if (!dbClients && clientsRes.status === "rejected") {
-        hadError = clientsRes.reason?.message || "Error al leer clientes";
-      } else if (!dbAppts && apptsRes.status === "rejected") {
-        hadError = apptsRes.reason?.message || "Error al leer pedidos";
-      } else if (!dbFiados && fiadosRes.status === "rejected") {
-        hadError = fiadosRes.reason?.message || "Error al leer fiados";
-      }
-
-      let remotePalette = null;
-      let remoteSnow = null;
-      if (cfgRows && cfgRows[0]) {
-        if (cfgRows[0].palette_id && COLOR_PALETTES[cfgRows[0].palette_id]) {
-          remotePalette = cfgRows[0].palette_id;
-        }
-        if (typeof cfgRows[0].snow_enabled === "boolean") {
-          remoteSnow = cfgRows[0].snow_enabled;
-        }
-      }
-
-      setState((prev) => ({
-        ...prev,
-        paletteId: remotePalette || prev.paletteId || "navidad",
-        snowEnabled:
-          typeof remoteSnow === "boolean" ? remoteSnow : prev.snowEnabled,
-        clients: dbClients ? dbClients.map(mapClientFromDb) : prev.clients,
-        appointments: dbAppts ? dbAppts.map(mapApptFromDb) : prev.appointments,
-        fiados: dbFiados ? dbFiados.map(mapFiadoFromDb) : prev.fiados,
-      }));
-
-      setCloudStatus(hadError ? `Local (${hadError})` : "Nube actualizada");
-    } catch (err) {
-      setCloudStatus(`Local (${err.message})`);
-    }
+    setCloudStatus("Solo local");
   }, []);
-
-  useEffect(() => {
-    pullCloudData();
-  }, [pullCloudData]);
 
   const [now, setNow] = useState(Date.now());
   const [mode, setMode] = useState("cliente");
@@ -952,14 +726,11 @@ export default function App() {
   const [historyFilter, setHistoryFilter] = useState("");
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      setCloudStatus(
-        cloudEnabled
-          ? "Nube activa • Almacenamiento local lleno"
-          : "Almacenamiento local lleno"
-      );
+    const savedOk = safeSetStorage(STORAGE_KEY, JSON.stringify(state));
+    if (!savedOk) {
+      setCloudStatus("Solo local • Almacenamiento lleno");
+    } else {
+      setCloudStatus("Solo local");
     }
   }, [state]);
 
@@ -1316,12 +1087,9 @@ export default function App() {
       if (navigator?.clipboard?.writeText) {
         await navigator.clipboard.writeText(String(text || ""));
       }
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(""), 1600);
-    } catch {
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(""), 1600);
-    }
+    } catch {}
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(""), 1600);
   };
 
   const handleUpdateServicePrice = (serviceId, nextPriceRaw) => {
@@ -1485,17 +1253,6 @@ export default function App() {
       const cleanCedula = normalizeCedula(rawCedula || "");
       if (!cleanCedula) return null;
 
-      if (cloudEnabled) {
-        try {
-          const rows = await sbRequest(
-            `teriflor_clients?cedula=eq.${encodeURIComponent(cleanCedula)}&select=*`
-          );
-          if (Array.isArray(rows) && rows.length > 0) {
-            return mapClientFromDb(rows[0]);
-          }
-        } catch {}
-      }
-
       const localClient = (state.clients || []).find(
         (c) => normalizeCedula(c.cedula || "") === cleanCedula
       );
@@ -1540,11 +1297,6 @@ export default function App() {
       };
 
       const nextClients = upsertClientRecord(state.clients || [], session);
-      const savedClient = nextClients.find(
-        (c) =>
-          (cleanCedula && normalizeCedula(c.cedula || "") === cleanCedula) ||
-          c.name.toLowerCase() === cleanName.toLowerCase()
-      );
 
       setState((prev) => ({
         ...prev,
@@ -1557,10 +1309,6 @@ export default function App() {
             `Acceso cliente (${session.name} • Cédula ${session.cedula}) — Sesión 15m`
         ),
       }));
-
-      if (savedClient) {
-        syncClientToCloud(savedClient);
-      }
 
       setBooking((prev) => ({
         ...prev,
@@ -1579,7 +1327,7 @@ export default function App() {
       setTutorialIndex(0);
       setNavTab("inicio");
     },
-    [state.clients, syncClientToCloud]
+    [state.clients]
   );
 
   const handleEnrollAdminFaceId = async () => {
@@ -1656,12 +1404,10 @@ export default function App() {
         activityHistory: appendLog(
           prev,
           "Admin Face ID",
-          "Face ID de administrador activado (modo de prueba local)"
+          "Face ID de administrador activado (modo local)"
         ),
       }));
-      setConfigMsg(
-        "Face ID de administrador activado (modo de prueba local)."
-      );
+      setConfigMsg("Face ID de administrador activado (modo local).");
     } catch (err) {
       setConfigMsg(err.message || "No se pudo activar Face ID.");
     } finally {
@@ -1717,7 +1463,6 @@ export default function App() {
 
       setAdminUnlocked(true);
       setPinInput("");
-      pullCloudData();
       setState((prev) => ({
         ...prev,
         activityHistory: appendLog(
@@ -1973,12 +1718,6 @@ export default function App() {
       phone: activeSession.phone || "",
       email: activeSession.email || "",
     });
-    const savedClient = nextClients.find(
-      (c) =>
-        (effectiveCedula &&
-          normalizeCedula(c.cedula || "") === effectiveCedula) ||
-        c.name.toLowerCase() === activeSession.name.toLowerCase()
-    );
 
     const updatedSession =
       !activeSession.cedula && effectiveCedula
@@ -2025,9 +1764,6 @@ export default function App() {
         `Autopago (${selectedPayMethod}) enviado por ${activeSession.name} • Ref ${cleanRef} • ${selectedDateStr} ${booking.time}`
       ),
     }));
-
-    if (savedClient) syncClientToCloud(savedClient);
-    syncApptToCloud(newAppt);
 
     setLastWhatsappUrl(waUrl);
     setBookingMsg(
@@ -2088,8 +1824,6 @@ export default function App() {
       email: target.email || "",
     });
     let updatedFiados = [...state.fiados];
-    let touchedClient = null;
-    let createdFiado = null;
 
     const ensureClient = (cedula, name, phone, email) => {
       const cleanCed = normalizeCedula(cedula || "");
@@ -2129,21 +1863,14 @@ export default function App() {
           ...(c.visits || []),
         ],
       };
-      touchedClient = updatedClients[idx];
     } else {
-      const idx = ensureClient(
-        target.cedula,
-        target.clientName,
-        target.phone,
-        target.email
-      );
-      touchedClient = updatedClients[idx];
+      ensureClient(target.cedula, target.clientName, target.phone, target.email);
     }
 
     if (nextStatus === "fiado" && target.status !== "fiado") {
       ensureClient(target.cedula, target.clientName, target.phone, target.email);
       const amt = Number(target.priceUSD || 0);
-      createdFiado = {
+      const createdFiado = {
         id: "tf_" + Date.now(),
         clientName: target.clientName,
         cedula: normalizeCedula(target.cedula || ""),
@@ -2176,10 +1903,6 @@ export default function App() {
         `Pedido de ${target.clientName} (${target.serviceName}) marcado como "${nextStatus}"`
       ),
     }));
-
-    syncApptToCloud(updatedAppt);
-    if (touchedClient) syncClientToCloud(touchedClient);
-    if (createdFiado) syncFiadoToCloud(createdFiado);
   };
 
   const fiadoClientsSummary = useMemo(() => {
@@ -2236,7 +1959,6 @@ export default function App() {
     }
 
     let appliedTotal = 0;
-    const changedFiados = [];
     const updatedFiados = (state.fiados || []).map((f) => {
       const fIdentity = resolveFiadoIdentity(f.cedula, f.clientName);
       if (fIdentity.key !== clientKey) return f;
@@ -2261,7 +1983,7 @@ export default function App() {
           (isNowPaid ? "Saldo liquidado" : "Abono registrado"),
       };
 
-      const nextRecord = {
+      return {
         ...f,
         cedula: fIdentity.cedula || normalizeCedula(f.cedula || ""),
         remainingUSD: nextRem,
@@ -2270,8 +1992,6 @@ export default function App() {
         paidAt: isNowPaid ? new Date().toLocaleString("es-VE") : f.paidAt,
         movements: [mv, ...(f.movements || [])],
       };
-      changedFiados.push(nextRecord);
-      return nextRecord;
     });
 
     if (appliedTotal <= 0) return;
@@ -2286,7 +2006,6 @@ export default function App() {
       ),
     }));
 
-    changedFiados.forEach((rec) => syncFiadoToCloud(rec));
     setAbonoAmount("");
     setAbonoNote("");
   };
@@ -3052,13 +2771,6 @@ export default function App() {
                         {Number(state.bcvRate).toFixed(2)}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={pullCloudData}
-                      className={`px-4 py-2.5 rounded-full font-bold ${palette.primaryBtn}`}
-                    >
-                      Actualizar Nube
-                    </button>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -3227,12 +2939,6 @@ export default function App() {
                             email: newClientForm.email.trim(),
                           }
                         );
-                        const saved = nextClients.find(
-                          (c) =>
-                            (cleanCed &&
-                              normalizeCedula(c.cedula || "") === cleanCed) ||
-                            c.name.toLowerCase() === cleanName.toLowerCase()
-                        );
 
                         setState((prev) => ({
                           ...prev,
@@ -3246,7 +2952,6 @@ export default function App() {
                           ),
                         }));
 
-                        if (saved) syncClientToCloud(saved);
                         setSelectedClientKey(key);
                         setNewClientForm({
                           cedula: "",
@@ -3827,7 +3532,6 @@ export default function App() {
                               `Fiado creado para ${name}${identity.cedula ? ` (CI ${identity.cedula})` : ""} por $${amt.toFixed(2)}`
                             ),
                           }));
-                          syncFiadoToCloud(created);
                           setSelectedFiadoKey(identity.key);
                           setFiadoForm({
                             clientName: "",
@@ -4574,7 +4278,7 @@ export default function App() {
                                   `Paleta cambiada y guardada: ${pal.label}`
                                 ),
                               }));
-                              syncConfigToCloud(pal.id, state.snowEnabled);
+                              syncConfigToCloud();
                               setConfigMsg(`Paleta "${pal.label}" guardada.`);
                             }}
                             className={`p-3 rounded-2xl border text-left font-semibold transition ${
@@ -4608,7 +4312,7 @@ export default function App() {
                               }`
                             ),
                           }));
-                          syncConfigToCloud(state.paletteId, nextSnow);
+                          syncConfigToCloud();
                         }}
                         className={`px-3.5 py-1.5 rounded-full font-bold ${
                           state.snowEnabled
