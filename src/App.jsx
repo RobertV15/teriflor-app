@@ -7,33 +7,47 @@ const SESSION_DURATION_MS = 15 * 60 * 1000;
 const CUT_TTL_MS = 24 * 60 * 60 * 1000;
 const TARGET_RIGHT_TURNS_DEG = 3 * 360;
 
-const SUPABASE_URL = String(import.meta.env?.VITE_SUPABASE_URL || "").trim();
-const SUPABASE_ANON_KEY = String(
-  import.meta.env?.VITE_SUPABASE_ANON_KEY || ""
-).trim();
+const SUPABASE_URL =
+  (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPABASE_URL) ||
+  "";
+const SUPABASE_ANON_KEY =
+  (typeof import.meta !== "undefined" &&
+    (import.meta.env?.VITE_SUPABASE_ANON_KEY ||
+      import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY)) ||
+  "";
+
 const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
-function safeGetStorage(key) {
-  if (typeof window === "undefined" || !window.localStorage) return null;
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
+async function sbRequest(path, { method = "GET", body, schema = "public" } = {}) {
+  if (!cloudEnabled) return null;
+  const base = SUPABASE_URL.trim().replace(/\/+$/, "");
+  const apiKey = SUPABASE_ANON_KEY.trim();
+  const cleanPath = String(path || "").replace(/^\/+/, "");
 
-function safeSetStorage(key, value) {
-  if (typeof window === "undefined" || !window.localStorage) return false;
-  try {
-    if (value === null || value === undefined) {
-      window.localStorage.removeItem(key);
-    } else {
-      window.localStorage.setItem(key, value);
-    }
-    return true;
-  } catch {
-    return false;
+  const headers = {
+    apikey: apiKey,
+    "Content-Type": "application/json",
+    "Accept-Profile": schema,
+    "Content-Profile": schema,
+  };
+  if (method !== "GET" && method !== "HEAD") {
+    headers.Prefer = "resolution=merge-duplicates,return=representation";
   }
+  if (apiKey.startsWith("eyJ")) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  const res = await fetch(`${base}/rest/v1/${cleanPath}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${text || res.statusText}`);
+  }
+  return text ? JSON.parse(text) : null;
 }
 
 const normalizeCedula = (val = "") =>
@@ -74,9 +88,9 @@ function isWebAuthnSupported() {
 }
 
 function readAdminFaceId() {
-  const raw = safeGetStorage(ADMIN_FACEID_KEY);
-  if (!raw) return null;
   try {
+    const raw = localStorage.getItem(ADMIN_FACEID_KEY);
+    if (!raw) return null;
     return JSON.parse(raw);
   } catch {
     return null;
@@ -84,8 +98,111 @@ function readAdminFaceId() {
 }
 
 function writeAdminFaceId(record) {
-  safeSetStorage(ADMIN_FACEID_KEY, record ? JSON.stringify(record) : null);
+  try {
+    if (record) {
+      localStorage.setItem(ADMIN_FACEID_KEY, JSON.stringify(record));
+    } else {
+      localStorage.removeItem(ADMIN_FACEID_KEY);
+    }
+  } catch {}
 }
+
+const mapClientToDb = (c) => {
+  const cleanCedula = normalizeCedula(c.cedula || "");
+  const cleanName = String(c.name || "").trim();
+  const slugSource =
+    cleanCedula || cleanName || String(c.phone || "").trim() || "anon";
+  const id =
+    c.id ||
+    `tcli_${slugSource.toLowerCase().replace(/[^a-z0-9]+/g, "_") || "anon"}`;
+  return {
+    id,
+    cedula: cleanCedula,
+    name: cleanName,
+    phone: String(c.phone || "").trim(),
+    email: String(c.email || "").trim(),
+    total_spent_usd: Number(c.totalSpentUSD || 0),
+    visits: Array.isArray(c.visits) ? c.visits : [],
+    updated_at: new Date().toISOString(),
+  };
+};
+
+const mapClientFromDb = (row) => ({
+  id: row.id,
+  cedula: normalizeCedula(row.cedula || ""),
+  name: row.name || "",
+  phone: row.phone || "",
+  email: row.email || "",
+  totalSpentUSD: Number(row.total_spent_usd || 0),
+  visits: Array.isArray(row.visits) ? row.visits : [],
+});
+
+const mapApptToDb = (a) => ({
+  id: a.id,
+  client_name: a.clientName || "",
+  phone: a.phone || "",
+  email: a.email || "",
+  service_id: a.serviceId || "",
+  service_name: a.serviceName || "",
+  model_style: a.modelStyle || "",
+  price_usd: Number(a.priceUSD || 0),
+  date: a.date || "",
+  time: a.time || "",
+  note: a.note || "",
+  payment_channel: a.paymentChannel || "",
+  reference: a.reference || "",
+  cedula: normalizeCedula(a.cedula || ""),
+  has_receipt: Boolean(a.hasReceipt),
+  status: a.status || "por_confirmar",
+});
+
+const mapApptFromDb = (row) => ({
+  id: row.id,
+  clientName: row.client_name || "",
+  phone: row.phone || "",
+  email: row.email || "",
+  serviceId: row.service_id || "",
+  serviceName: row.service_name || "",
+  modelStyle: row.model_style || "",
+  priceUSD: Number(row.price_usd || 0),
+  date: row.date || "",
+  time: row.time || "",
+  note: row.note || "",
+  payment_channel: row.payment_channel || "",
+  paymentChannel: row.payment_channel || "",
+  reference: row.reference || "",
+  cedula: normalizeCedula(row.cedula || ""),
+  hasReceipt: Boolean(row.has_receipt),
+  status: row.status || "por_confirmar",
+});
+
+const mapFiadoToDb = (f) => ({
+  id: f.id,
+  client_name: f.clientName || "",
+  cedula: normalizeCedula(f.cedula || ""),
+  total_usd: Number(f.totalUSD ?? f.amountUSD ?? 0),
+  remaining_usd: Number(f.remainingUSD ?? f.amountUSD ?? f.totalUSD ?? 0),
+  note: f.note || "",
+  date: f.date || "",
+  paid: Boolean(f.paid),
+  paid_at: f.paidAt || "",
+  status: f.status || "pendiente",
+  movements: Array.isArray(f.movements) ? f.movements : [],
+});
+
+const mapFiadoFromDb = (row) => ({
+  id: row.id,
+  clientName: row.client_name || "",
+  cedula: normalizeCedula(row.cedula || ""),
+  totalUSD: Number(row.total_usd || 0),
+  remainingUSD: Number(row.remaining_usd || 0),
+  note: row.note || "",
+  date: row.date || "",
+  paid: Boolean(row.paid),
+  paidAt: row.paid_at || "",
+  status: row.status || "pendiente",
+  movements: Array.isArray(row.movements) ? row.movements : [],
+});
 
 const INITIAL_SERVICES = [
   {
@@ -412,45 +529,6 @@ const defaultState = {
   ],
 };
 
-function mergeStateWithDefaults(parsed) {
-  if (!parsed || typeof parsed !== "object") return defaultState;
-  return {
-    ...defaultState,
-    ...parsed,
-    paletteId: parsed.paletteId || "navidad",
-    services:
-      Array.isArray(parsed.services) && parsed.services.length > 0
-        ? parsed.services
-        : INITIAL_SERVICES,
-    featuredCuts:
-      Array.isArray(parsed.featuredCuts) && parsed.featuredCuts.length > 0
-        ? parsed.featuredCuts
-        : INITIAL_FEATURED_CUTS,
-    products:
-      Array.isArray(parsed.products) && parsed.products.length > 0
-        ? parsed.products
-        : INITIAL_PRODUCTS,
-    clients: Array.isArray(parsed.clients) ? parsed.clients : [],
-    appointments: Array.isArray(parsed.appointments) ? parsed.appointments : [],
-    fiados: Array.isArray(parsed.fiados) ? parsed.fiados : [],
-    dailyCuts: Array.isArray(parsed.dailyCuts) ? parsed.dailyCuts : [],
-    reviews:
-      Array.isArray(parsed.reviews) && parsed.reviews.length > 0
-        ? parsed.reviews
-        : defaultState.reviews,
-    activityHistory:
-      Array.isArray(parsed.activityHistory) && parsed.activityHistory.length > 0
-        ? parsed.activityHistory
-        : defaultState.activityHistory,
-    storeBank: { ...defaultState.storeBank, ...(parsed.storeBank || {}) },
-    devBank: { ...defaultState.devBank, ...(parsed.devBank || {}) },
-    scheduleConfig: {
-      ...defaultState.scheduleConfig,
-      ...(parsed.scheduleConfig || {}),
-    },
-  };
-}
-
 function toMinutes(hhmm) {
   const [h, m] = String(hhmm || "09:00").split(":").map(Number);
   return (h || 0) * 60 + (m || 0);
@@ -499,135 +577,6 @@ function readImageFileAsDataUrl(file, maxWidth = 900, quality = 0.72) {
     reader.onerror = reject;
     reader.readAsDataURL(file);
   });
-}
-
-function parseCatalogPageText(rawText, pageNum, fallbackTitle, fallbackPriceUSD) {
-  const lines = String(rawText || "")
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  let detectedPrice = fallbackPriceUSD;
-  for (const line of lines) {
-    const match = line.match(/(?:\$|USD\s*)(\d+(?:[.,]\d{1,2})?)/i);
-    if (match) {
-      const val = parseFloat(match[1].replace(",", "."));
-      if (!isNaN(val) && val > 0) {
-        detectedPrice = val;
-        break;
-      }
-    }
-  }
-
-  const candidateLines = lines.filter(
-    (l) =>
-      !/^(?:p[aá]gina|page)\s*\d+/i.test(l) &&
-      !/^\$?\d+(?:[.,]\d{1,2})?\s*(?:usd)?$/i.test(l)
-  );
-
-  const title =
-    (candidateLines[0] || fallbackTitle || `Arreglo Floral Pág. ${pageNum}`).slice(
-      0,
-      70
-    );
-  const desc =
-    candidateLines.slice(1, 4).join(" • ").slice(0, 150) ||
-    `Importado desde catálogo PDF (página ${pageNum})`;
-
-  return { title, priceUSD: detectedPrice, desc };
-}
-
-async function extractPdfCatalogItems(
-  file,
-  defaultPriceUSD,
-  maxPages = 24,
-  onProgress
-) {
-  let pdfjsLib;
-  try {
-    pdfjsLib = await import("pdfjs-dist");
-  } catch {
-    throw new Error(
-      "Falta instalar 'pdfjs-dist' en el proyecto (ejecuta: npm install pdfjs-dist) o importa en formato JSON/CSV."
-    );
-  }
-
-  if (
-    pdfjsLib?.GlobalWorkerOptions &&
-    !pdfjsLib.GlobalWorkerOptions.workerSrc
-  ) {
-    try {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
-        "pdfjs-dist/build/pdf.worker.min.mjs",
-        import.meta.url
-      ).toString();
-    } catch {
-      pdfjsLib.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
-    }
-  }
-
-  const arrayBuffer = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
-  const pdfDoc = await loadingTask.promise;
-  const totalPages = Math.min(pdfDoc.numPages || 0, maxPages);
-
-  if (!totalPages) {
-    throw new Error("El PDF no contiene páginas legibles.");
-  }
-
-  const baseName = file.name.replace(/\.[^/.]+$/, "").replace(/[_-]+/g, " ").trim();
-  const items = [];
-
-  for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
-    if (typeof onProgress === "function") {
-      onProgress(pageNum, totalPages);
-    }
-
-    const page = await pdfDoc.getPage(pageNum);
-    const textContent = await page.getTextContent();
-    const pageText = (textContent?.items || [])
-      .map((it) => (typeof it?.str === "string" ? it.str : ""))
-      .join(" ");
-
-    const viewport = page.getViewport({ scale: 1.15 });
-    const targetWidth = 680;
-    const scaleRatio =
-      viewport.width > targetWidth ? targetWidth / viewport.width : 1;
-    const scaledViewport = page.getViewport({
-      scale: 1.15 * scaleRatio,
-    });
-
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(scaledViewport.width));
-    canvas.height = Math.max(1, Math.round(scaledViewport.height));
-    const ctx = canvas.getContext("2d");
-
-    await page.render({
-      canvasContext: ctx,
-      viewport: scaledViewport,
-    }).promise;
-
-    const imgData = canvas.toDataURL("image/jpeg", 0.68);
-    const fallbackTitle = baseName
-      ? `${baseName} — Página ${pageNum}`
-      : `Arreglo PDF ${pageNum}`;
-    const parsed = parseCatalogPageText(
-      pageText,
-      pageNum,
-      fallbackTitle,
-      defaultPriceUSD
-    );
-
-    items.push({
-      pageNum,
-      title: parsed.title,
-      priceUSD: parsed.priceUSD,
-      desc: parsed.desc,
-      img: imgData,
-    });
-  }
-
-  return { items, totalPagesInDoc: pdfDoc.numPages || totalPages };
 }
 
 function SantaHat({ className = "w-5 h-4" }) {
@@ -709,21 +658,38 @@ function SantaModal({ onClose }) {
 
 export default function App() {
   const [state, setState] = useState(() => {
-    const saved = safeGetStorage(STORAGE_KEY);
-    if (!saved) return defaultState;
     try {
-      return mergeStateWithDefaults(JSON.parse(saved));
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (!saved) return defaultState;
+      const parsed = JSON.parse(saved);
+      return {
+        ...defaultState,
+        ...parsed,
+        paletteId: parsed.paletteId || "navidad",
+        services:
+          Array.isArray(parsed.services) && parsed.services.length > 0
+            ? parsed.services
+            : INITIAL_SERVICES,
+        featuredCuts:
+          Array.isArray(parsed.featuredCuts) && parsed.featuredCuts.length > 0
+            ? parsed.featuredCuts
+            : INITIAL_FEATURED_CUTS,
+        storeBank: { ...defaultState.storeBank, ...(parsed.storeBank || {}) },
+        devBank: { ...defaultState.devBank, ...(parsed.devBank || {}) },
+        scheduleConfig: {
+          ...defaultState.scheduleConfig,
+          ...(parsed.scheduleConfig || {}),
+        },
+      };
     } catch {
       return defaultState;
     }
   });
 
   const [cloudStatus, setCloudStatus] = useState(
-    cloudEnabled ? "Supabase listo" : "Solo local"
+    cloudEnabled ? "Nube lista" : "Solo local (sin Supabase)"
   );
   const expiredSessionRef = useRef(null);
-  const hydratedFromCloudRef = useRef(false);
-  const pushTimerRef = useRef(null);
 
   const [adminFaceId, setAdminFaceId] = useState(() => readAdminFaceId());
   const [adminFaceScanning, setAdminFaceScanning] = useState(false);
@@ -732,83 +698,129 @@ export default function App() {
     writeAdminFaceId(adminFaceId);
   }, [adminFaceId]);
 
-  const pushStateToSupabase = useCallback(async (snapshot) => {
-    if (!cloudEnabled) return false;
+  const syncConfigToCloud = useCallback(async (nextPaletteId, nextSnow) => {
+    if (!cloudEnabled) return;
     try {
-      const endpoint = `${SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/teriflor_store?on_conflict=id`;
-      const res = await fetch(endpoint, {
+      await sbRequest("teriflor_config", {
         method: "POST",
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-          "Content-Type": "application/json",
-          Prefer: "resolution=merge-duplicates,return=minimal",
-        },
-        body: JSON.stringify([
+        body: [
           {
             id: "main",
-            data: snapshot,
+            palette_id: nextPaletteId || "navidad",
+            snow_enabled: Boolean(nextSnow),
             updated_at: new Date().toISOString(),
           },
-        ]),
+        ],
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setCloudStatus("Supabase sincronizado");
-      return true;
-    } catch {
-      setCloudStatus("Supabase sin conexión • Local");
-      return false;
+      setCloudStatus("Sincronizado con nube");
+    } catch {}
+  }, []);
+
+  const syncClientToCloud = useCallback(async (clientObj) => {
+    if (!cloudEnabled || (!clientObj?.name && !clientObj?.cedula)) return;
+    try {
+      await sbRequest("teriflor_clients", {
+        method: "POST",
+        body: [mapClientToDb(clientObj)],
+      });
+      setCloudStatus("Sincronizado con nube");
+    } catch (err) {
+      setCloudStatus(`Local (${err.message})`);
+    }
+  }, []);
+
+  const syncApptToCloud = useCallback(async (apptObj) => {
+    if (!cloudEnabled || !apptObj?.id) return;
+    try {
+      await sbRequest("teriflor_appointments", {
+        method: "POST",
+        body: [mapApptToDb(apptObj)],
+      });
+      setCloudStatus("Sincronizado con nube");
+    } catch (err) {
+      setCloudStatus(`Local (${err.message})`);
+    }
+  }, []);
+
+  const syncFiadoToCloud = useCallback(async (fiadoObj) => {
+    if (!cloudEnabled || !fiadoObj?.id) return;
+    try {
+      await sbRequest("teriflor_fiados", {
+        method: "POST",
+        body: [mapFiadoToDb(fiadoObj)],
+      });
+      setCloudStatus("Sincronizado con nube");
+    } catch (err) {
+      setCloudStatus(`Local (${err.message})`);
     }
   }, []);
 
   const pullCloudData = useCallback(async () => {
-    if (!cloudEnabled) {
-      setCloudStatus("Solo local");
-      return;
-    }
-    setCloudStatus("Sincronizando...");
+    if (!cloudEnabled) return;
+    let hadError = null;
     try {
-      const endpoint = `${SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/teriflor_store?id=eq.main&select=data,updated_at`;
-      const res = await fetch(endpoint, {
-        headers: {
-          apikey: SUPABASE_ANON_KEY,
-          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-        },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const rows = await res.json();
-      const remoteData = rows?.[0]?.data;
+      const [clientsRes, apptsRes, fiadosRes, cfgRes] = await Promise.allSettled([
+        sbRequest("teriflor_clients?select=*"),
+        sbRequest("teriflor_appointments?select=*"),
+        sbRequest("teriflor_fiados?select=*"),
+        sbRequest("teriflor_config?id=eq.main&select=*"),
+      ]);
 
-      if (remoteData && typeof remoteData === "object") {
-        setState((prev) => {
-          const merged = mergeStateWithDefaults({
-            ...prev,
-            ...remoteData,
-            clientSession: prev.clientSession || remoteData.clientSession || null,
-          });
-          safeSetStorage(STORAGE_KEY, JSON.stringify(merged));
-          return merged;
-        });
-        hydratedFromCloudRef.current = true;
-        setCloudStatus("Supabase sincronizado");
-      } else {
-        hydratedFromCloudRef.current = true;
-        setCloudStatus("Supabase conectado");
+      const dbClients =
+        clientsRes.status === "fulfilled" && Array.isArray(clientsRes.value)
+          ? clientsRes.value
+          : null;
+      const dbAppts =
+        apptsRes.status === "fulfilled" && Array.isArray(apptsRes.value)
+          ? apptsRes.value
+          : null;
+      const dbFiados =
+        fiadosRes.status === "fulfilled" && Array.isArray(fiadosRes.value)
+          ? fiadosRes.value
+          : null;
+      const cfgRows =
+        cfgRes.status === "fulfilled" && Array.isArray(cfgRes.value)
+          ? cfgRes.value
+          : null;
+
+      if (!dbClients && clientsRes.status === "rejected") {
+        hadError = clientsRes.reason?.message || "Error al leer clientes";
+      } else if (!dbAppts && apptsRes.status === "rejected") {
+        hadError = apptsRes.reason?.message || "Error al leer pedidos";
+      } else if (!dbFiados && fiadosRes.status === "rejected") {
+        hadError = fiadosRes.reason?.message || "Error al leer fiados";
       }
-    } catch {
-      hydratedFromCloudRef.current = true;
-      setCloudStatus("Supabase sin conexión • Local");
+
+      let remotePalette = null;
+      let remoteSnow = null;
+      if (cfgRows && cfgRows[0]) {
+        if (cfgRows[0].palette_id && COLOR_PALETTES[cfgRows[0].palette_id]) {
+          remotePalette = cfgRows[0].palette_id;
+        }
+        if (typeof cfgRows[0].snow_enabled === "boolean") {
+          remoteSnow = cfgRows[0].snow_enabled;
+        }
+      }
+
+      setState((prev) => ({
+        ...prev,
+        paletteId: remotePalette || prev.paletteId || "navidad",
+        snowEnabled:
+          typeof remoteSnow === "boolean" ? remoteSnow : prev.snowEnabled,
+        clients: dbClients ? dbClients.map(mapClientFromDb) : prev.clients,
+        appointments: dbAppts ? dbAppts.map(mapApptFromDb) : prev.appointments,
+        fiados: dbFiados ? dbFiados.map(mapFiadoFromDb) : prev.fiados,
+      }));
+
+      setCloudStatus(hadError ? `Local (${hadError})` : "Nube actualizada");
+    } catch (err) {
+      setCloudStatus(`Local (${err.message})`);
     }
   }, []);
 
   useEffect(() => {
     pullCloudData();
   }, [pullCloudData]);
-
-  const syncConfigToCloud = useCallback(() => {
-    if (!cloudEnabled) return;
-    pushStateToSupabase(state);
-  }, [pushStateToSupabase, state]);
 
   const [now, setNow] = useState(Date.now());
   const [mode, setMode] = useState("cliente");
@@ -937,28 +949,19 @@ export default function App() {
   const [newPinInput, setNewPinInput] = useState("");
   const [configMsg, setConfigMsg] = useState("");
   const [importStatus, setImportStatus] = useState("");
-  const [pdfTargetSection, setPdfTargetSection] = useState("auto");
-  const [pdfDefaultPriceUSD, setPdfDefaultPriceUSD] = useState("18");
-  const [pdfImporting, setPdfImporting] = useState(false);
   const [historyFilter, setHistoryFilter] = useState("");
 
   useEffect(() => {
-    const savedOk = safeSetStorage(STORAGE_KEY, JSON.stringify(state));
-    if (!cloudEnabled) {
-      setCloudStatus(savedOk ? "Solo local" : "Solo local • Almacenamiento lleno");
-      return;
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch {
+      setCloudStatus(
+        cloudEnabled
+          ? "Nube activa • Almacenamiento local lleno"
+          : "Almacenamiento local lleno"
+      );
     }
-    if (!hydratedFromCloudRef.current) return;
-
-    if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
-    pushTimerRef.current = setTimeout(() => {
-      pushStateToSupabase(state);
-    }, 350);
-
-    return () => {
-      if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
-    };
-  }, [state, pushStateToSupabase]);
+  }, [state]);
 
   useEffect(() => {
     let active = true;
@@ -1313,9 +1316,12 @@ export default function App() {
       if (navigator?.clipboard?.writeText) {
         await navigator.clipboard.writeText(String(text || ""));
       }
-    } catch {}
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(""), 1600);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 1600);
+    } catch {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 1600);
+    }
   };
 
   const handleUpdateServicePrice = (serviceId, nextPriceRaw) => {
@@ -1479,33 +1485,25 @@ export default function App() {
       const cleanCedula = normalizeCedula(rawCedula || "");
       if (!cleanCedula) return null;
 
-      let latestState = state;
       if (cloudEnabled) {
         try {
-          const endpoint = `${SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/teriflor_store?id=eq.main&select=data`;
-          const res = await fetch(endpoint, {
-            headers: {
-              apikey: SUPABASE_ANON_KEY,
-              Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-            },
-          });
-          if (res.ok) {
-            const rows = await res.json();
-            if (rows?.[0]?.data) {
-              latestState = mergeStateWithDefaults(rows[0].data);
-            }
+          const rows = await sbRequest(
+            `teriflor_clients?cedula=eq.${encodeURIComponent(cleanCedula)}&select=*`
+          );
+          if (Array.isArray(rows) && rows.length > 0) {
+            return mapClientFromDb(rows[0]);
           }
         } catch {}
       }
 
-      const cloudOrLocalClient = (latestState.clients || []).find(
+      const localClient = (state.clients || []).find(
         (c) => normalizeCedula(c.cedula || "") === cleanCedula
       );
-      if (cloudOrLocalClient) {
-        return { ...cloudOrLocalClient, cedula: cleanCedula };
+      if (localClient) {
+        return { ...localClient, cedula: cleanCedula };
       }
 
-      const apptMatch = (latestState.appointments || []).find(
+      const apptMatch = (state.appointments || []).find(
         (a) => normalizeCedula(a.cedula || "") === cleanCedula
       );
       if (apptMatch) {
@@ -1522,7 +1520,7 @@ export default function App() {
 
       return null;
     },
-    [state]
+    [state.clients, state.appointments]
   );
 
   const openClientSession = useCallback(
@@ -1542,6 +1540,11 @@ export default function App() {
       };
 
       const nextClients = upsertClientRecord(state.clients || [], session);
+      const savedClient = nextClients.find(
+        (c) =>
+          (cleanCedula && normalizeCedula(c.cedula || "") === cleanCedula) ||
+          c.name.toLowerCase() === cleanName.toLowerCase()
+      );
 
       setState((prev) => ({
         ...prev,
@@ -1554,6 +1557,10 @@ export default function App() {
             `Acceso cliente (${session.name} • Cédula ${session.cedula}) — Sesión 15m`
         ),
       }));
+
+      if (savedClient) {
+        syncClientToCloud(savedClient);
+      }
 
       setBooking((prev) => ({
         ...prev,
@@ -1572,7 +1579,7 @@ export default function App() {
       setTutorialIndex(0);
       setNavTab("inicio");
     },
-    [state.clients]
+    [state.clients, syncClientToCloud]
   );
 
   const handleEnrollAdminFaceId = async () => {
@@ -1649,10 +1656,12 @@ export default function App() {
         activityHistory: appendLog(
           prev,
           "Admin Face ID",
-          "Face ID de administrador activado (modo local)"
+          "Face ID de administrador activado (modo de prueba local)"
         ),
       }));
-      setConfigMsg("Face ID de administrador activado.");
+      setConfigMsg(
+        "Face ID de administrador activado (modo de prueba local)."
+      );
     } catch (err) {
       setConfigMsg(err.message || "No se pudo activar Face ID.");
     } finally {
@@ -1708,12 +1717,15 @@ export default function App() {
 
       setAdminUnlocked(true);
       setPinInput("");
+      pullCloudData();
       setState((prev) => ({
         ...prev,
         activityHistory: appendLog(
           prev,
           "Admin Face ID",
-          "Panel de administrador desbloqueado con Face ID"
+          `Panel de administrador desbloqueado con Face ID${
+            adminFaceId.simulated ? " [modo local]" : ""
+          }`
         ),
       }));
     } catch (err) {
@@ -1732,7 +1744,7 @@ export default function App() {
       foundExisting: false,
     }));
     setAuthNotice(
-      "Completa tus 4 datos (cédula, nombre y apellido, teléfono y correo) para guardar tu cuenta en Supabase."
+      "Completa tus 4 datos (cédula, nombre y apellido, teléfono y correo) para guardar tu cuenta desde el primer ingreso."
     );
   }, [authForm.cedula]);
 
@@ -1961,6 +1973,12 @@ export default function App() {
       phone: activeSession.phone || "",
       email: activeSession.email || "",
     });
+    const savedClient = nextClients.find(
+      (c) =>
+        (effectiveCedula &&
+          normalizeCedula(c.cedula || "") === effectiveCedula) ||
+        c.name.toLowerCase() === activeSession.name.toLowerCase()
+    );
 
     const updatedSession =
       !activeSession.cedula && effectiveCedula
@@ -2007,6 +2025,9 @@ export default function App() {
         `Autopago (${selectedPayMethod}) enviado por ${activeSession.name} • Ref ${cleanRef} • ${selectedDateStr} ${booking.time}`
       ),
     }));
+
+    if (savedClient) syncClientToCloud(savedClient);
+    syncApptToCloud(newAppt);
 
     setLastWhatsappUrl(waUrl);
     setBookingMsg(
@@ -2067,6 +2088,8 @@ export default function App() {
       email: target.email || "",
     });
     let updatedFiados = [...state.fiados];
+    let touchedClient = null;
+    let createdFiado = null;
 
     const ensureClient = (cedula, name, phone, email) => {
       const cleanCed = normalizeCedula(cedula || "");
@@ -2106,14 +2129,21 @@ export default function App() {
           ...(c.visits || []),
         ],
       };
+      touchedClient = updatedClients[idx];
     } else {
-      ensureClient(target.cedula, target.clientName, target.phone, target.email);
+      const idx = ensureClient(
+        target.cedula,
+        target.clientName,
+        target.phone,
+        target.email
+      );
+      touchedClient = updatedClients[idx];
     }
 
     if (nextStatus === "fiado" && target.status !== "fiado") {
       ensureClient(target.cedula, target.clientName, target.phone, target.email);
       const amt = Number(target.priceUSD || 0);
-      const createdFiado = {
+      createdFiado = {
         id: "tf_" + Date.now(),
         clientName: target.clientName,
         cedula: normalizeCedula(target.cedula || ""),
@@ -2146,6 +2176,10 @@ export default function App() {
         `Pedido de ${target.clientName} (${target.serviceName}) marcado como "${nextStatus}"`
       ),
     }));
+
+    syncApptToCloud(updatedAppt);
+    if (touchedClient) syncClientToCloud(touchedClient);
+    if (createdFiado) syncFiadoToCloud(createdFiado);
   };
 
   const fiadoClientsSummary = useMemo(() => {
@@ -2202,6 +2236,7 @@ export default function App() {
     }
 
     let appliedTotal = 0;
+    const changedFiados = [];
     const updatedFiados = (state.fiados || []).map((f) => {
       const fIdentity = resolveFiadoIdentity(f.cedula, f.clientName);
       if (fIdentity.key !== clientKey) return f;
@@ -2226,7 +2261,7 @@ export default function App() {
           (isNowPaid ? "Saldo liquidado" : "Abono registrado"),
       };
 
-      return {
+      const nextRecord = {
         ...f,
         cedula: fIdentity.cedula || normalizeCedula(f.cedula || ""),
         remainingUSD: nextRem,
@@ -2235,6 +2270,8 @@ export default function App() {
         paidAt: isNowPaid ? new Date().toLocaleString("es-VE") : f.paidAt,
         movements: [mv, ...(f.movements || [])],
       };
+      changedFiados.push(nextRecord);
+      return nextRecord;
     });
 
     if (appliedTotal <= 0) return;
@@ -2249,6 +2286,7 @@ export default function App() {
       ),
     }));
 
+    changedFiados.forEach((rec) => syncFiadoToCloud(rec));
     setAbonoAmount("");
     setAbonoNote("");
   };
@@ -2319,131 +2357,6 @@ export default function App() {
     }
   };
 
-  const applyImportedCatalogItems = useCallback(
-    (items, targetSection, sourceLabel) => {
-      const addedServices = [];
-      const addedFeaturedCuts = [];
-      const addedProducts = [];
-      const stamp = Date.now();
-
-      items.forEach((item, idx) => {
-        const dest =
-          targetSection === "auto"
-            ? idx % 3 === 0
-              ? "services"
-              : idx % 3 === 1
-              ? "cuts"
-              : "products"
-            : targetSection;
-
-        if (dest === "cuts") {
-          addedFeaturedCuts.push({
-            id: `tfc_imp_${stamp}_${idx}`,
-            name: item.title,
-            serviceId: INITIAL_SERVICES[0].id,
-            img: item.img || INITIAL_FEATURED_CUTS[0].img,
-          });
-        } else if (dest === "products") {
-          addedProducts.push({
-            id: `tp_imp_${stamp}_${idx}`,
-            name: item.title,
-            priceUSD: item.priceUSD,
-            stock: 10,
-            img: item.img || INITIAL_PRODUCTS[0].img,
-            desc: item.desc || `Importado desde ${sourceLabel}`,
-          });
-        } else {
-          addedServices.push({
-            id: `ts_imp_${stamp}_${idx}`,
-            name: item.title,
-            priceUSD: item.priceUSD,
-            durationMin: 30,
-            desc: item.desc || `Importado desde ${sourceLabel}`,
-            img: item.img || INITIAL_SERVICES[0].img,
-          });
-        }
-      });
-
-      setState((prev) => ({
-        ...prev,
-        services:
-          addedServices.length > 0
-            ? [...addedServices, ...(prev.services || INITIAL_SERVICES)]
-            : prev.services,
-        featuredCuts:
-          addedFeaturedCuts.length > 0
-            ? [
-                ...addedFeaturedCuts,
-                ...(prev.featuredCuts || INITIAL_FEATURED_CUTS),
-              ]
-            : prev.featuredCuts,
-        products:
-          addedProducts.length > 0
-            ? [...addedProducts, ...(prev.products || INITIAL_PRODUCTS)]
-            : prev.products,
-        activityHistory: appendLog(
-          prev,
-          "Importar PDF",
-          `Catálogo ${sourceLabel}: +${addedServices.length} arreglo(s), +${addedFeaturedCuts.length} estilo(s), +${addedProducts.length} detalle(s)`
-        ),
-      }));
-
-      return {
-        servicesCount: addedServices.length,
-        cutsCount: addedFeaturedCuts.length,
-        productsCount: addedProducts.length,
-      };
-    },
-    []
-  );
-
-  const handleImportPdfCatalog = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    const parsedPrice = parseFloat(pdfDefaultPriceUSD);
-    const defaultPrice =
-      !isNaN(parsedPrice) && parsedPrice > 0 ? parsedPrice : 18;
-
-    setPdfImporting(true);
-    setImportStatus(`Leyendo PDF "${file.name}"...`);
-
-    try {
-      const { items, totalPagesInDoc } = await extractPdfCatalogItems(
-        file,
-        defaultPrice,
-        24,
-        (pageNum, totalPages) => {
-          setImportStatus(
-            `Procesando página ${pageNum} de ${totalPages} de "${file.name}"...`
-          );
-        }
-      );
-
-      const summary = applyImportedCatalogItems(
-        items,
-        pdfTargetSection,
-        file.name
-      );
-
-      const extraNote =
-        totalPagesInDoc > items.length
-          ? ` (se importaron las primeras ${items.length} de ${totalPagesInDoc} páginas)`
-          : "";
-
-      setImportStatus(
-        `Catálogo PDF importado${extraNote}: ${summary.servicesCount} en Arreglos, ${summary.cutsCount} en Estilos y ${summary.productsCount} en Detalles.`
-      );
-    } catch (err) {
-      setImportStatus(
-        err?.message || "No se pudo importar el catálogo en PDF."
-      );
-    } finally {
-      setPdfImporting(false);
-      e.target.value = "";
-    }
-  };
-
   const handleImportFile = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -2454,10 +2367,26 @@ export default function App() {
         if (file.name.toLowerCase().endsWith(".json")) {
           const parsed = JSON.parse(text);
           setState((prev) => {
-            const merged = mergeStateWithDefaults({
+            const merged = {
               ...prev,
               ...parsed,
-            });
+              services: Array.isArray(parsed.services)
+                ? parsed.services
+                : prev.services,
+              products: Array.isArray(parsed.products)
+                ? parsed.products
+                : prev.products,
+              appointments: Array.isArray(parsed.appointments)
+                ? parsed.appointments
+                : prev.appointments,
+              fiados: Array.isArray(parsed.fiados) ? parsed.fiados : prev.fiados,
+              clients: Array.isArray(parsed.clients)
+                ? parsed.clients
+                : prev.clients,
+              dailyCuts: Array.isArray(parsed.dailyCuts)
+                ? parsed.dailyCuts
+                : prev.dailyCuts,
+            };
             return {
               ...merged,
               activityHistory: appendLog(
@@ -2686,8 +2615,8 @@ export default function App() {
         {showRegFields && (
           <div className="space-y-2.5 pt-3 border-t border-white/15">
             <p className={`text-[11px] ${palette.mutedAccentText} font-semibold`}>
-              Registro de usuario nuevo — completa tus 4 datos y se guardarán en
-              Supabase para todos tus dispositivos:
+              Registro de usuario nuevo — completa tus 4 datos y se guardarán para
+              tus próximos ingresos:
             </p>
             <input
               type="text"
@@ -3123,6 +3052,13 @@ export default function App() {
                         {Number(state.bcvRate).toFixed(2)}
                       </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={pullCloudData}
+                      className={`px-4 py-2.5 rounded-full font-bold ${palette.primaryBtn}`}
+                    >
+                      Actualizar Nube
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -3291,6 +3227,12 @@ export default function App() {
                             email: newClientForm.email.trim(),
                           }
                         );
+                        const saved = nextClients.find(
+                          (c) =>
+                            (cleanCed &&
+                              normalizeCedula(c.cedula || "") === cleanCed) ||
+                            c.name.toLowerCase() === cleanName.toLowerCase()
+                        );
 
                         setState((prev) => ({
                           ...prev,
@@ -3304,6 +3246,7 @@ export default function App() {
                           ),
                         }));
 
+                        if (saved) syncClientToCloud(saved);
                         setSelectedClientKey(key);
                         setNewClientForm({
                           cedula: "",
@@ -3884,6 +3827,7 @@ export default function App() {
                               `Fiado creado para ${name}${identity.cedula ? ` (CI ${identity.cedula})` : ""} por $${amt.toFixed(2)}`
                             ),
                           }));
+                          syncFiadoToCloud(created);
                           setSelectedFiadoKey(identity.key);
                           setFiadoForm({
                             clientName: "",
@@ -4488,88 +4432,22 @@ export default function App() {
               )}
 
               {adminTab === "importar" && (
-                <div className="space-y-4 text-xs">
-                  <div className={`${panelCard} p-5 space-y-3`}>
-                    <p className="font-bold text-sm text-white">
-                      Importar Catálogo de Flores en PDF (Distribución Automática)
-                    </p>
-                    <p className="text-zinc-300 leading-relaxed">
-                      Sube un PDF con tus flores o arreglos. Se renderiza cada
-                      página, se lee el texto para detectar precios o títulos y se
-                      agregan automáticamente en las secciones de Teriflor.
-                    </p>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="text-zinc-300 block mb-1">
-                          Destino de los elementos
-                        </label>
-                        <select
-                          value={pdfTargetSection}
-                          onChange={(e) => setPdfTargetSection(e.target.value)}
-                          className="w-full px-3.5 py-2.5 rounded-2xl bg-black/50 border border-white/20 text-white"
-                        >
-                          <option value="auto">
-                            Automático (Arreglos, Estilos y Detalles)
-                          </option>
-                          <option value="services">
-                            Todo a Arreglos principales
-                          </option>
-                          <option value="cuts">
-                            Todo a Estilos / Promociones
-                          </option>
-                          <option value="products">
-                            Todo a Detalles / Productos
-                          </option>
-                        </select>
-                      </div>
-
-                      <div>
-                        <label className="text-zinc-300 block mb-1">
-                          Precio base USD (si la página no muestra precio)
-                        </label>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0.5"
-                          value={pdfDefaultPriceUSD}
-                          onChange={(e) =>
-                            setPdfDefaultPriceUSD(e.target.value)
-                          }
-                          className="w-full px-3.5 py-2.5 rounded-2xl bg-black/50 border border-white/20 text-white"
-                        />
-                      </div>
-                    </div>
-
-                    <input
-                      type="file"
-                      accept=".pdf,application/pdf"
-                      disabled={pdfImporting}
-                      onChange={handleImportPdfCatalog}
-                      className={`block w-full text-xs text-zinc-200 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold ${palette.primaryBtn}`}
-                    />
-                  </div>
-
-                  <div className={`${panelCard} p-5 space-y-3`}>
-                    <p className="font-bold text-sm">
-                      Importar Respaldo o Lista (JSON o CSV)
-                    </p>
-                    <p className="text-zinc-300">
-                      Carga un `.json` de respaldo o un `.csv` con columnas
-                      `nombre,precioUSD,stock,descripcion`.
-                    </p>
-                    <input
-                      type="file"
-                      accept=".json,.csv,application/json,text/csv"
-                      onChange={handleImportFile}
-                      className={`block w-full text-xs text-zinc-200 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold ${palette.secondaryPillBtn}`}
-                    />
-                  </div>
-
+                <div className={`${panelCard} p-5 space-y-3 text-xs`}>
+                  <p className="font-bold text-sm">
+                    Importar Archivos (JSON o CSV)
+                  </p>
+                  <p className="text-zinc-300">
+                    Carga un `.json` de respaldo o un `.csv` con columnas
+                    `nombre,precioUSD,stock,descripcion`.
+                  </p>
+                  <input
+                    type="file"
+                    accept=".json,.csv,application/json,text/csv"
+                    onChange={handleImportFile}
+                    className={`block w-full text-xs text-zinc-200 file:mr-3 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-bold ${palette.primaryBtn}`}
+                  />
                   {importStatus && (
-                    <div className={`${subCard} p-3.5 text-emerald-300 font-medium`}>
-                      {importStatus}
-                    </div>
+                    <p className="text-emerald-300 font-medium">{importStatus}</p>
                   )}
                 </div>
               )}
@@ -4643,7 +4521,7 @@ export default function App() {
                       Estado:{" "}
                       {adminFaceId
                         ? `Activo (${
-                            adminFaceId.simulated ? "dispositivo" : "WebAuthn"
+                            adminFaceId.simulated ? "modo local" : "WebAuthn"
                           } • ${adminFaceId.enrolledAt || ""})`
                         : "No activado"}
                     </p>
@@ -4696,7 +4574,7 @@ export default function App() {
                                   `Paleta cambiada y guardada: ${pal.label}`
                                 ),
                               }));
-                              syncConfigToCloud();
+                              syncConfigToCloud(pal.id, state.snowEnabled);
                               setConfigMsg(`Paleta "${pal.label}" guardada.`);
                             }}
                             className={`p-3 rounded-2xl border text-left font-semibold transition ${
@@ -4730,7 +4608,7 @@ export default function App() {
                               }`
                             ),
                           }));
-                          syncConfigToCloud();
+                          syncConfigToCloud(state.paletteId, nextSnow);
                         }}
                         className={`px-3.5 py-1.5 rounded-full font-bold ${
                           state.snowEnabled
