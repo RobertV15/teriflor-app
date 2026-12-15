@@ -7,8 +7,11 @@ const SESSION_DURATION_MS = 15 * 60 * 1000;
 const CUT_TTL_MS = 24 * 60 * 60 * 1000;
 const TARGET_RIGHT_TURNS_DEG = 3 * 360;
 
-// Modo 100% Local (sin Supabase)
-const cloudEnabled = false;
+const SUPABASE_URL = String(import.meta.env?.VITE_SUPABASE_URL || "").trim();
+const SUPABASE_ANON_KEY = String(
+  import.meta.env?.VITE_SUPABASE_ANON_KEY || ""
+).trim();
+const cloudEnabled = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
 function safeGetStorage(key) {
   if (typeof window === "undefined" || !window.localStorage) return null;
@@ -404,10 +407,49 @@ const defaultState = {
       id: "tlog_init",
       timestamp: new Date().toLocaleString("es-VE"),
       module: "Sistema",
-      action: "Plataforma Teriflor inicializada en modo local",
+      action: "Plataforma Teriflor inicializada",
     },
   ],
 };
+
+function mergeStateWithDefaults(parsed) {
+  if (!parsed || typeof parsed !== "object") return defaultState;
+  return {
+    ...defaultState,
+    ...parsed,
+    paletteId: parsed.paletteId || "navidad",
+    services:
+      Array.isArray(parsed.services) && parsed.services.length > 0
+        ? parsed.services
+        : INITIAL_SERVICES,
+    featuredCuts:
+      Array.isArray(parsed.featuredCuts) && parsed.featuredCuts.length > 0
+        ? parsed.featuredCuts
+        : INITIAL_FEATURED_CUTS,
+    products:
+      Array.isArray(parsed.products) && parsed.products.length > 0
+        ? parsed.products
+        : INITIAL_PRODUCTS,
+    clients: Array.isArray(parsed.clients) ? parsed.clients : [],
+    appointments: Array.isArray(parsed.appointments) ? parsed.appointments : [],
+    fiados: Array.isArray(parsed.fiados) ? parsed.fiados : [],
+    dailyCuts: Array.isArray(parsed.dailyCuts) ? parsed.dailyCuts : [],
+    reviews:
+      Array.isArray(parsed.reviews) && parsed.reviews.length > 0
+        ? parsed.reviews
+        : defaultState.reviews,
+    activityHistory:
+      Array.isArray(parsed.activityHistory) && parsed.activityHistory.length > 0
+        ? parsed.activityHistory
+        : defaultState.activityHistory,
+    storeBank: { ...defaultState.storeBank, ...(parsed.storeBank || {}) },
+    devBank: { ...defaultState.devBank, ...(parsed.devBank || {}) },
+    scheduleConfig: {
+      ...defaultState.scheduleConfig,
+      ...(parsed.scheduleConfig || {}),
+    },
+  };
+}
 
 function toMinutes(hhmm) {
   const [h, m] = String(hhmm || "09:00").split(":").map(Number);
@@ -541,33 +583,18 @@ export default function App() {
     const saved = safeGetStorage(STORAGE_KEY);
     if (!saved) return defaultState;
     try {
-      const parsed = JSON.parse(saved);
-      return {
-        ...defaultState,
-        ...parsed,
-        paletteId: parsed.paletteId || "navidad",
-        services:
-          Array.isArray(parsed.services) && parsed.services.length > 0
-            ? parsed.services
-            : INITIAL_SERVICES,
-        featuredCuts:
-          Array.isArray(parsed.featuredCuts) && parsed.featuredCuts.length > 0
-            ? parsed.featuredCuts
-            : INITIAL_FEATURED_CUTS,
-        storeBank: { ...defaultState.storeBank, ...(parsed.storeBank || {}) },
-        devBank: { ...defaultState.devBank, ...(parsed.devBank || {}) },
-        scheduleConfig: {
-          ...defaultState.scheduleConfig,
-          ...(parsed.scheduleConfig || {}),
-        },
-      };
+      return mergeStateWithDefaults(JSON.parse(saved));
     } catch {
       return defaultState;
     }
   });
 
-  const [cloudStatus, setCloudStatus] = useState("Solo local");
+  const [cloudStatus, setCloudStatus] = useState(
+    cloudEnabled ? "Supabase listo" : "Solo local"
+  );
   const expiredSessionRef = useRef(null);
+  const hydratedFromCloudRef = useRef(false);
+  const pushTimerRef = useRef(null);
 
   const [adminFaceId, setAdminFaceId] = useState(() => readAdminFaceId());
   const [adminFaceScanning, setAdminFaceScanning] = useState(false);
@@ -576,25 +603,83 @@ export default function App() {
     writeAdminFaceId(adminFaceId);
   }, [adminFaceId]);
 
-  const syncConfigToCloud = useCallback(async () => {
-    if (!cloudEnabled) return;
-  }, []);
-
-  const syncClientToCloud = useCallback(async () => {
-    if (!cloudEnabled) return;
-  }, []);
-
-  const syncApptToCloud = useCallback(async () => {
-    if (!cloudEnabled) return;
-  }, []);
-
-  const syncFiadoToCloud = useCallback(async () => {
-    if (!cloudEnabled) return;
+  const pushStateToSupabase = useCallback(async (snapshot) => {
+    if (!cloudEnabled) return false;
+    try {
+      const endpoint = `${SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/teriflor_store?on_conflict=id`;
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=minimal",
+        },
+        body: JSON.stringify([
+          {
+            id: "main",
+            data: snapshot,
+            updated_at: new Date().toISOString(),
+          },
+        ]),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setCloudStatus("Supabase sincronizado");
+      return true;
+    } catch {
+      setCloudStatus("Supabase sin conexión • Local");
+      return false;
+    }
   }, []);
 
   const pullCloudData = useCallback(async () => {
-    setCloudStatus("Solo local");
+    if (!cloudEnabled) {
+      setCloudStatus("Solo local");
+      return;
+    }
+    setCloudStatus("Sincronizando...");
+    try {
+      const endpoint = `${SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/teriflor_store?id=eq.main&select=data,updated_at`;
+      const res = await fetch(endpoint, {
+        headers: {
+          apikey: SUPABASE_ANON_KEY,
+          Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        },
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const rows = await res.json();
+      const remoteData = rows?.[0]?.data;
+
+      if (remoteData && typeof remoteData === "object") {
+        setState((prev) => {
+          const merged = mergeStateWithDefaults({
+            ...prev,
+            ...remoteData,
+            clientSession: prev.clientSession || remoteData.clientSession || null,
+          });
+          safeSetStorage(STORAGE_KEY, JSON.stringify(merged));
+          return merged;
+        });
+        hydratedFromCloudRef.current = true;
+        setCloudStatus("Supabase sincronizado");
+      } else {
+        hydratedFromCloudRef.current = true;
+        setCloudStatus("Supabase conectado");
+      }
+    } catch {
+      hydratedFromCloudRef.current = true;
+      setCloudStatus("Supabase sin conexión • Local");
+    }
   }, []);
+
+  useEffect(() => {
+    pullCloudData();
+  }, [pullCloudData]);
+
+  const syncConfigToCloud = useCallback(() => {
+    if (!cloudEnabled) return;
+    pushStateToSupabase(state);
+  }, [pushStateToSupabase, state]);
 
   const [now, setNow] = useState(Date.now());
   const [mode, setMode] = useState("cliente");
@@ -727,12 +812,21 @@ export default function App() {
 
   useEffect(() => {
     const savedOk = safeSetStorage(STORAGE_KEY, JSON.stringify(state));
-    if (!savedOk) {
-      setCloudStatus("Solo local • Almacenamiento lleno");
-    } else {
-      setCloudStatus("Solo local");
+    if (!cloudEnabled) {
+      setCloudStatus(savedOk ? "Solo local" : "Solo local • Almacenamiento lleno");
+      return;
     }
-  }, [state]);
+    if (!hydratedFromCloudRef.current) return;
+
+    if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
+    pushTimerRef.current = setTimeout(() => {
+      pushStateToSupabase(state);
+    }, 350);
+
+    return () => {
+      if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
+    };
+  }, [state, pushStateToSupabase]);
 
   useEffect(() => {
     let active = true;
@@ -1253,14 +1347,33 @@ export default function App() {
       const cleanCedula = normalizeCedula(rawCedula || "");
       if (!cleanCedula) return null;
 
-      const localClient = (state.clients || []).find(
-        (c) => normalizeCedula(c.cedula || "") === cleanCedula
-      );
-      if (localClient) {
-        return { ...localClient, cedula: cleanCedula };
+      let latestState = state;
+      if (cloudEnabled) {
+        try {
+          const endpoint = `${SUPABASE_URL.replace(/\/+$/, "")}/rest/v1/teriflor_store?id=eq.main&select=data`;
+          const res = await fetch(endpoint, {
+            headers: {
+              apikey: SUPABASE_ANON_KEY,
+              Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+            },
+          });
+          if (res.ok) {
+            const rows = await res.json();
+            if (rows?.[0]?.data) {
+              latestState = mergeStateWithDefaults(rows[0].data);
+            }
+          }
+        } catch {}
       }
 
-      const apptMatch = (state.appointments || []).find(
+      const cloudOrLocalClient = (latestState.clients || []).find(
+        (c) => normalizeCedula(c.cedula || "") === cleanCedula
+      );
+      if (cloudOrLocalClient) {
+        return { ...cloudOrLocalClient, cedula: cleanCedula };
+      }
+
+      const apptMatch = (latestState.appointments || []).find(
         (a) => normalizeCedula(a.cedula || "") === cleanCedula
       );
       if (apptMatch) {
@@ -1277,7 +1390,7 @@ export default function App() {
 
       return null;
     },
-    [state.clients, state.appointments]
+    [state]
   );
 
   const openClientSession = useCallback(
@@ -1407,7 +1520,7 @@ export default function App() {
           "Face ID de administrador activado (modo local)"
         ),
       }));
-      setConfigMsg("Face ID de administrador activado (modo local).");
+      setConfigMsg("Face ID de administrador activado.");
     } catch (err) {
       setConfigMsg(err.message || "No se pudo activar Face ID.");
     } finally {
@@ -1468,9 +1581,7 @@ export default function App() {
         activityHistory: appendLog(
           prev,
           "Admin Face ID",
-          `Panel de administrador desbloqueado con Face ID${
-            adminFaceId.simulated ? " [modo local]" : ""
-          }`
+          "Panel de administrador desbloqueado con Face ID"
         ),
       }));
     } catch (err) {
@@ -1489,7 +1600,7 @@ export default function App() {
       foundExisting: false,
     }));
     setAuthNotice(
-      "Completa tus 4 datos (cédula, nombre y apellido, teléfono y correo) para guardar tu cuenta desde el primer ingreso."
+      "Completa tus 4 datos (cédula, nombre y apellido, teléfono y correo) para guardar tu cuenta en Supabase."
     );
   }, [authForm.cedula]);
 
@@ -2086,26 +2197,10 @@ export default function App() {
         if (file.name.toLowerCase().endsWith(".json")) {
           const parsed = JSON.parse(text);
           setState((prev) => {
-            const merged = {
+            const merged = mergeStateWithDefaults({
               ...prev,
               ...parsed,
-              services: Array.isArray(parsed.services)
-                ? parsed.services
-                : prev.services,
-              products: Array.isArray(parsed.products)
-                ? parsed.products
-                : prev.products,
-              appointments: Array.isArray(parsed.appointments)
-                ? parsed.appointments
-                : prev.appointments,
-              fiados: Array.isArray(parsed.fiados) ? parsed.fiados : prev.fiados,
-              clients: Array.isArray(parsed.clients)
-                ? parsed.clients
-                : prev.clients,
-              dailyCuts: Array.isArray(parsed.dailyCuts)
-                ? parsed.dailyCuts
-                : prev.dailyCuts,
-            };
+            });
             return {
               ...merged,
               activityHistory: appendLog(
@@ -2334,8 +2429,8 @@ export default function App() {
         {showRegFields && (
           <div className="space-y-2.5 pt-3 border-t border-white/15">
             <p className={`text-[11px] ${palette.mutedAccentText} font-semibold`}>
-              Registro de usuario nuevo — completa tus 4 datos y se guardarán para
-              tus próximos ingresos:
+              Registro de usuario nuevo — completa tus 4 datos y se guardarán en
+              Supabase para todos tus dispositivos:
             </p>
             <input
               type="text"
@@ -4225,7 +4320,7 @@ export default function App() {
                       Estado:{" "}
                       {adminFaceId
                         ? `Activo (${
-                            adminFaceId.simulated ? "modo local" : "WebAuthn"
+                            adminFaceId.simulated ? "dispositivo" : "WebAuthn"
                           } • ${adminFaceId.enrolledAt || ""})`
                         : "No activado"}
                     </p>
